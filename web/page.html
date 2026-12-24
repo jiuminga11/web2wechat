@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>公众号导入</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#eef1f0;color:#20343b;font:16px/1.65 -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+a{color:#00695c}
+header{display:flex;justify-content:space-between;align-items:center;max-width:1120px;margin:0 auto;padding:14px 16px}
+header a{text-decoration:none}header .home{font-weight:700;font-size:18px;color:#20343b}
+main{max-width:1120px;margin:0 auto;padding:0 16px 48px}
+.box{background:#fff;border:1px solid #cfe0dc;border-radius:6px;padding:20px}
+h1{margin:0 0 14px;font-size:20px;line-height:1.45}h2{margin:32px 0 10px;font-size:16px}
+label{display:block;margin:0 0 16px;font-size:14px;color:#4d6067}
+label i{float:right;font-style:normal}label i.over{color:#a63d22;font-weight:700}
+input[type=text],input[type=url],textarea{display:block;width:100%;margin-top:4px;padding:10px;border:1px solid #7a8d91;border-radius:4px;background:#fff;color:#20343b;font:inherit;font-size:16px}
+textarea{resize:vertical;min-height:112px}
+button,.pick{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 18px;border:1px solid #00695c;border-radius:4px;background:#fff;color:#00695c;font:inherit;cursor:pointer}
+button.main{background:#00695c;color:#fff}button:disabled{background:#e3e9e7;border-color:#c5d0cd;color:#5f7076;cursor:default}
+button.text{border:0;padding:8px 0;text-decoration:underline;background:none}
+:focus-visible,.pick:focus-within{outline:3px solid #a63d22;outline-offset:2px}
+.go{display:flex;gap:10px}.go input{margin:0;flex:1;min-width:0}
+.hint{margin:10px 0 0;font-size:14px;color:#4d6067}
+.msg{margin:14px 0 0;padding:10px 12px;border-left:3px solid #00695c;background:#ebf4f2;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.bad{border-color:#a63d22;background:#fbefeb;color:#7c2a15}
+ul{list-style:none;margin:0;padding:0}li{border-top:1px solid #dfe8e6}li:first-child{border:0}
+li a{display:flex;gap:12px;justify-content:space-between;padding:13px 0;color:#20343b;text-decoration:none}li a:hover span:first-child{text-decoration:underline}
+.tag{flex:none;font-size:14px;color:#4d6067}.tag.done{color:#00695c}.tag.unknown{color:#a63d22;font-weight:700}
+.two{display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
+.two>*{min-width:0}
+iframe{display:block;width:100%;height:75vh;border:1px solid #cfe0dc;border-radius:6px;background:#fff}
+.cover{display:block;width:100%;margin:4px 0 8px;aspect-ratio:2.35;object-fit:cover;background:#eef1f0}
+.pick{position:relative}.pick input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+.part{margin-top:22px;padding-top:20px;border-top:1px solid #dfe8e6}
+.ok{display:flex;gap:10px;font-size:15px;color:#20343b}.ok input{flex:none;width:20px;height:20px;margin:2px 0 0;accent-color:#00695c}
+.wide{width:100%}#warn{margin:0 0 16px}
+@media(min-width:900px){.two{grid-template-columns:minmax(0,1fr) 420px;align-items:start}iframe{height:calc(100vh - 100px);position:sticky;top:16px}.two .show{order:2;position:sticky;top:16px}}
+@media(max-width:480px){.go{flex-direction:column}}
+</style></head><body>
+<header><a class="home" href="/">公众号导入</a><a href="/logout">退出</a></header>
+<main>
+<section id="home" hidden>
+<div class="box"><h1>贴上文章链接</h1>
+<form class="go" id="go"><input id="link" type="url" required aria-label="文章链接" placeholder="https://web.xiangenhu.info/writings/essay-…"><button class="main">抓取并排版</button></form>
+<p class="hint">支持<a href="https://web.xiangenhu.info/writings" target="_blank" rel="noopener">胡思有迹</a>的中文文章，网页和 PDF 都可以，默认用最新一版。大的 PDF 要下载几分钟，可以先关掉页面，稍后再来看。</p>
+<div class="msg" id="m1" role="status" hidden></div></div>
+<h2>已抓取的文章</h2><div class="box"><ul id="list"></ul></div>
+<p><button class="text" id="check">检查公众号连接</button></p><div class="msg" id="m2" role="status" hidden></div>
+</section>
+<section id="art" class="two" hidden>
+<div class="show"><iframe id="view" title="正文预览"></iframe></div>
+<div class="box"><h1>发布信息</h1>
+<form id="save">
+<label>标题<i id="n-title"></i><input id="title" type="text" required></label>
+<label>作者<i id="n-author"></i><input id="author" type="text" required></label>
+<label>摘要<i id="n-digest"></i><textarea id="digest" required></textarea></label>
+<label for="file">封面</label><img class="cover" id="cover" alt="当前封面"><span class="pick">换一张封面<input id="file" type="file" accept="image/*"></span>
+<p class="hint">按公众号首图比例显示，实际裁剪在后台调整。</p>
+<p><button class="wide" id="b-save">保存并重新排版</button></p></form>
+<div class="msg" id="m3" role="status" hidden></div>
+<p class="hint">来源：<a id="src" target="_blank" rel="noopener"></a></p>
+<p class="hint" id="vers"></p><div class="msg" id="notes" hidden></div><p class="hint" id="links" hidden>正文里的外链在公众号里点不开，已改成编号，网址列在文末。</p>
+<div class="part"><div class="msg bad" id="warn" hidden></div>
+<label class="ok"><input type="checkbox" id="c1"><span>我看过预览，内容没有问题，作者已授权发布这一篇</span></label>
+<label class="ok" id="l2" hidden><input type="checkbox" id="c2"><span id="t2"></span></label>
+<button class="main wide" id="send" disabled>存进公众号草稿箱</button>
+<div class="msg" id="m4" role="status" hidden></div>
+<p class="hint" id="after">只新建草稿，不会发表。</p></div>
+</div></section></main>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>
+var $=function(i){return document.getElementById(i)},D=JSON.parse($("data").textContent),busy=false,dirty=false,cover=null,A;
+var S={new:"未导入",done:"已导入",unknown:"结果不明"},MAX={title:32,author:16,digest:120};
+function say(id,text,bad){var m=$(id);m.hidden=!text;m.textContent=text||"";m.className="msg"+(bad?" bad":"")}
+function call(path,data,btn,doing,box){
+  if(busy)return Promise.reject();
+  busy=true;var old=btn.textContent;btn.disabled=true;btn.textContent=doing;say(box,"");
+  return fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Requested-With":"web2wechat"},body:JSON.stringify(data)})
+  .then(function(r){return r.json()},function(){throw Error("网络断了，操作可能已经完成。请刷新页面查看状态，不要直接重试")})
+  .catch(function(e){return{error:e instanceof SyntaxError?"服务器没有正常回应，操作可能已经完成。请刷新页面查看状态，不要直接重试":e.message}})
+  .then(function(r){busy=false;btn.disabled=false;btn.textContent=old;if(r.error){say(box,r.error,true);throw 0}return r})
+}
+function el(tag,text,cls){var e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+function get(link,version,btn,box){call("/api/fetch",{link:link,version:version},btn,"正在抓取…",box).then(function(r){r.job?wait(r.job,btn,box):location.href="/a/"+r.folder},function(){})}
+function wait(id,btn,box){
+  busy=true;btn.disabled=true;var old=btn.textContent,miss=0;btn.textContent="正在抓取…";
+  function end(text){busy=false;btn.disabled=false;btn.textContent=old;say(box,text,true)}
+  (function poll(){fetch("/api/job").then(function(r){return r.json()}).then(function(j){
+    miss=0;
+    if(j.id!==id)return end("这次抓取已经中断，请重试");
+    if(j.state==="done")return location.href="/a/"+j.folder;
+    if(j.state==="fail")return end(j.error);
+    say(box,j.text);setTimeout(poll,1200)
+  }).catch(function(){++miss>8?end("网络断了，请刷新页面查看"):setTimeout(poll,2500)})})()
+}
+function count(){for(var k in MAX){var n=Array.from($(k).value.trim()).length;$("n-"+k).textContent=n+" / "+MAX[k];$("n-"+k).className=n>MAX[k]?"over":""}}
+function ready(){
+  var again=!$("l2").hidden;
+  $("send").disabled=busy||dirty||!!A.problem||!$("c1").checked||(again&&!$("c2").checked);
+  $("after").textContent=dirty?"有修改还没保存，请先保存并重新排版。":"只新建草稿，不会发表。"
+}
+function show(a){
+  A=a;dirty=false;cover=null;$("file").value="";
+  document.title=a.title+" - 公众号导入";
+  for(var k in MAX)$(k).value=a[k];count();
+  $("cover").hidden=!a.cover;if(a.cover)$("cover").src="/view/"+a.folder+"/"+a.cover+"?"+a.print.slice(0,8);
+  $("view").src="/view/"+a.folder+"/?"+a.print.slice(0,8);
+  $("src").textContent=$("src").href=a.source_url;$("links").hidden=!a.links;say("notes",a.notes.length?"请留意：\n"+a.notes.join("\n"):"");
+  var v=$("vers");v.textContent="";
+  if(a.latest>1){v.append("现在是第 "+a.version+" 版。");for(var i=1;i<=a.latest;i++)if(i!==a.version)(function(n){var b=el("button","改看第 "+n+" 版","text");b.type="button";b.onclick=function(){get(a.source_url.split("?")[0],n,b,"m3")};v.append(b," ")})(i)}
+  var sent=a.others.filter(function(o){return o.status!=="new"}),w="";
+  if(a.status==="unknown")w="上次提交的结果不明。请先到公众号后台的草稿箱看看有没有这篇。";
+  else if(a.status==="done")w="这篇已经存进草稿箱。再存一次会多出一篇草稿，不会更新原来那篇。";
+  else if(sent.length)w="这篇的第 "+sent[0].version+" 版已经提交过。再存会多出一篇草稿。";
+  $("warn").hidden=!w;$("warn").textContent=w;$("l2").hidden=!w;$("c1").checked=$("c2").checked=false;
+  $("t2").textContent=a.status==="unknown"?"我查过后台，草稿箱里没有这篇，需要再建一篇":"我确定要再建一篇草稿";
+  if(a.problem)say("m3",a.problem,true);ready()
+}
+if(D.list){
+  $("home").hidden=false;
+  D.list.forEach(function(x){var li=el("li",""),a=el("a","");a.href="/a/"+x.folder;a.append(el("span",x.title+(x.version?"（第 "+x.version+" 版）":"")),el("span",S[x.status],"tag "+x.status));li.append(a);$("list").append(li)});
+  if(!D.list.length)$("list").append(el("li","还没有文章"));
+  $("go").onsubmit=function(e){e.preventDefault();get($("link").value,null,this.querySelector("button"),"m1")};
+  if(D.job)wait(D.job,$("go").querySelector("button"),"m1");
+  $("check").onclick=function(){call("/api/check",{},this,"正在检查…","m2").then(function(r){say("m2",r.message,!r.ok)},function(){})}
+}else{
+  $("art").hidden=false;show(D.article);
+  for(var k in MAX)$(k).oninput=function(){dirty=true;count();ready()};
+  $("c1").onchange=$("c2").onchange=ready;
+  $("file").onchange=function(){
+    var f=this.files[0];if(!f)return;var img=new Image(),u=URL.createObjectURL(f);
+    img.onerror=function(){say("m3","打不开这张图片，请换一张",true)};
+    img.onload=function(){
+      var s=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement("canvas"),x=c.getContext("2d");
+      c.width=Math.max(1,Math.round(img.naturalWidth*s));c.height=Math.max(1,Math.round(img.naturalHeight*s));
+      x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);
+      var q=.9,d;do{d=c.toDataURL("image/jpeg",q).split(",")[1];q-=.1}while(d.length>9e5&&q>.4);
+      cover=d;dirty=true;$("cover").hidden=false;$("cover").src=u;say("m3","");ready()
+    };img.src=u
+  };
+  $("save").onsubmit=function(e){e.preventDefault();
+    var d={folder:A.folder};for(var k in MAX)d[k]=$(k).value;if(cover)d.cover=cover;
+    call("/api/save",d,$("b-save"),"正在排版…","m3").then(function(r){show(r.article);if(!r.article.problem)say("m3","已保存，预览已更新")},function(){}).then(ready);ready()
+  };
+  $("send").onclick=function(){
+    var d={folder:A.folder,print:A.print,confirm:$("c1").checked,again:!$("l2").hidden&&$("c2").checked};
+    call("/api/send",d,this,"正在存进草稿箱…","m4").then(function(r){show(r.article);say("m4",r.message,!r.ok)},function(){}).then(ready)
+  };
+  window.onbeforeunload=function(e){if(dirty)e.preventDefault()}
+}
+</script></body></html>

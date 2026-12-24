@@ -1,0 +1,9 @@
+# 文章和抓取到的原件只留在本机
+/articles/
+
+# 密钥不应出现在本目录，这里只是多一道防线
+credentials*.json
+.env*
+
+__pycache__/
+node_modules/

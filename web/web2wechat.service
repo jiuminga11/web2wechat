@@ -1,0 +1,13 @@
+[Unit]
+Description=web2wechat import page (login required, localhost only)
+
+[Service]
+ExecStart=/usr/bin/python3 -B %h/project/web2wechat/web/server.py
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target
