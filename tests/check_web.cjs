@@ -62,6 +62,18 @@ const must = (ok, what) => { console.log(ok ? "  好" : "  坏", what); if (!ok)
     await page.check("#c1");
     must(await page.isEnabled("#send"), "填好后可以存草稿");
     await fits("上传的文章页"); await shot("6-uploaded");
+    await page.goto(base);
+    const title = await page.textContent("#list li:first-child a span:first-child");
+    const count = await page.locator("#list li").count();
+    await page.click("#list li:first-child button");
+    await page.waitForFunction(() => !document.querySelector("#away").hidden);
+    must(await page.locator("#list li").count() === count - 1, "点移出后从列表消失");
+    await page.click("#away summary");
+    must((await page.textContent("#gone")).includes(title), "在已移出里能找到");
+    await fits("有移出按钮的首页"); await shot("7-hidden");
+    await page.click("#gone button");
+    await page.waitForFunction(() => document.querySelector("#away").hidden);
+    must(await page.locator("#list li").count() === count, "可以放回");
     must(errors.length === 0, "页面没有报错 " + errors.join("; "));
   } finally {
     await browser.close();

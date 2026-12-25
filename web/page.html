@@ -24,8 +24,8 @@ button.text{border:0;padding:8px 0;text-decoration:underline;background:none}
 .msg{margin:14px 0 0;padding:10px 12px;border-left:3px solid #00695c;background:#ebf4f2;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg.bad{border-color:#a63d22;background:#fbefeb;color:#7c2a15}
 ul{list-style:none;margin:0;padding:0}li{border-top:1px solid #dfe8e6}li:first-child{border:0}
-li a{display:flex;gap:12px;justify-content:space-between;padding:13px 0;color:#20343b;text-decoration:none}li a:hover span:first-child{text-decoration:underline}
-.tag{flex:none;font-size:14px;color:#4d6067}.tag.done{color:#00695c}.tag.unknown{color:#a63d22;font-weight:700}
+li{display:flex;align-items:center;gap:14px}li a{flex:1;min-width:0;display:flex;gap:12px;justify-content:space-between;padding:13px 0;color:#20343b;text-decoration:none}li a:hover span:first-child{text-decoration:underline}
+li button.text{flex:none;font-size:14px;min-height:44px}summary{margin-top:18px;padding:8px 0;cursor:pointer;color:#4d6067}#gone{margin-top:6px}.tag{flex:none;font-size:14px;color:#4d6067}.tag.done{color:#00695c}.tag.unknown{color:#a63d22;font-weight:700}
 .two{display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
 .two>*{min-width:0}
 iframe{display:block;width:100%;height:75vh;border:1px solid #cfe0dc;border-radius:6px;background:#fff}
@@ -48,7 +48,8 @@ a.pick{text-decoration:none;margin-top:8px}.wide{width:100%}#warn{margin:0 0 16p
 <form class="go" id="up"><input id="page" type="file" required aria-label="网页文件" accept=".html,.htm,text/html"><button class="main">上传并排版</button></form>
 <p class="hint">选一个 .html 文件，图片要包含在文件里，最大 30MB。网页里的脚本不会运行，视频需要另外在公众号后台上传。</p>
 <div class="msg" id="m5" role="status" hidden></div></div></div>
-<h2>已抓取的文章</h2><div class="box"><ul id="list"></ul></div>
+<h2>已抓取的文章</h2><div class="box"><ul id="list"></ul></div><div class="msg" id="m6" role="status" hidden></div>
+<details id="away" hidden><summary></summary><div class="box"><p class="hint">只是不在上面显示，文件还保存在服务器上，公众号后台的草稿也不受影响。</p><ul id="gone"></ul></div></details>
 <p><button class="text" id="check">检查公众号连接</button></p><div class="msg" id="m2" role="status" hidden></div>
 </section>
 <section id="art" class="two" hidden>
@@ -126,10 +127,22 @@ $("links").hidden=!a.links;say("notes",a.notes.length?"请留意：\n"+a.notes.j
   $("t2").textContent=a.status==="unknown"?"我查过后台，草稿箱里没有这篇，需要再建一篇":"我确定要再建一篇草稿";
   if(a.problem)say("m3",a.problem,true);ready()
 }
+function rows(list){
+  $("list").textContent=$("gone").textContent="";
+  list.forEach(function(x){
+    var li=el("li",""),a=el("a",""),b=el("button",x.hidden?"放回":"移出","text");
+    a.href="/a/"+x.folder;a.append(el("span",x.title+(x.version?"（第 "+x.version+" 版）":"")),el("span",S[x.status],"tag "+x.status));
+    b.setAttribute("aria-label",b.textContent+"："+x.title);
+    b.onclick=function(){call("/api/hide",{folder:x.folder,hidden:!x.hidden},b,"…","m6").then(function(r){rows(r.list);say("m6",x.hidden?"已放回列表":"已移出列表，可以在下面“已移出的文章”里放回")},function(){})};
+    li.append(a,b);$(x.hidden?"gone":"list").append(li)
+  });
+  var n=list.filter(function(x){return x.hidden}).length;
+  if(n===list.length)$("list").append(el("li","还没有文章"));
+  $("away").hidden=!n;$("away").querySelector("summary").textContent="已移出的文章（"+n+"）"
+}
 if(D.list){
   $("home").hidden=false;
-  D.list.forEach(function(x){var li=el("li",""),a=el("a","");a.href="/a/"+x.folder;a.append(el("span",x.title+(x.version?"（第 "+x.version+" 版）":"")),el("span",S[x.status],"tag "+x.status));li.append(a);$("list").append(li)});
-  if(!D.list.length)$("list").append(el("li","还没有文章"));
+  rows(D.list);
   $("go").onsubmit=function(e){e.preventDefault();get($("link").value,null,this.querySelector("button"),"m1")};
   $("up").onsubmit=function(e){e.preventDefault();var f=$("page").files[0];if(!f)return;
     if(f.size>3e7)return say("m5","文件太大，最多 30MB",true);

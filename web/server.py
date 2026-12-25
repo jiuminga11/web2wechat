@@ -155,13 +155,26 @@ def describe(root):
     }
 
 
+def hidden():
+    """移出列表的文章。只是不显示，文件和导入记录都保留。"""
+    p = ARTICLES / "hidden.json"
+    return json.loads(p.read_text("utf-8")) if p.is_file() else []
+
+
+def set_hidden(folder, on):
+    now = hidden()
+    if (folder in now) != on:
+        write_text(ARTICLES / "hidden.json", json.dumps([f for f in now if f != folder] + [folder] * on, ensure_ascii=False))
+
+
 def listing():
+    away = hidden()
     roots = sorted((p.parent for p in ARTICLES.glob("*/*/article.md")), key=lambda r: (r / "article.md").stat().st_mtime, reverse=True)
     many = [r.name.split("-")[0] for r in roots]
     out = []
     for r in roots:
         version = next((v for p, v in siblings(r) if p == r), 1)
-        out.append({"folder": r.name, "title": read_meta(r)[0]["title"], "status": status(r.name), "version": version if many.count(r.name.split("-")[0]) > 1 else 0})
+        out.append({"folder": r.name, "title": read_meta(r)[0]["title"], "status": status(r.name), "version": version if many.count(r.name.split("-")[0]) > 1 else 0, "hidden": r.name in away})
     return out
 
 
@@ -202,6 +215,7 @@ def do_fetch(q):
         version = version or in_link
         saved = source.saved_versions(ARTICLES, short)
         if hit := [p for p, v in saved if version in (None, v)]:
+            set_hidden(hit[-1].name, False)
             return {"folder": hit[-1].name}
     except source.Stop as e:
         raise Bad(str(e)) from None
@@ -214,6 +228,7 @@ def do_upload(raw, name):
     """上传单独的网页文件。只解析，不运行里面的脚本。"""
     short = hashlib.sha256(raw).hexdigest()[:8]
     if saved := siblings_of(short):
+        set_hidden(saved[0][0].name, False)
         return {"folder": saved[0][0].name}
     try:
         root = webpage.add(raw, name, ARTICLES)
@@ -305,12 +320,19 @@ def do_send(q):
     return {"ok": rc == 0, "message": (out.strip().splitlines() or [""])[-1] if rc == 0 else err or "程序出错，请刷新页面查看状态", "article": describe(root)}
 
 
+def do_hide(q):
+    if type(q.get("hidden")) is not bool:
+        raise Bad("请求内容不完整，请重试")
+    set_hidden(article(q.get("folder")).name, q["hidden"])
+    return {"list": listing()}
+
+
 def do_check(q):
     rc, out, err = run([sys.executable, "-I", str(REPO / "scripts/push_draft.py"), "check"])
     return {"ok": rc == 0, "message": (out.strip().splitlines() or [""])[-1] if rc == 0 else err}
 
 
-API = {"/api/fetch": do_fetch, "/api/save": do_save, "/api/send": do_send, "/api/check": do_check}
+API = {"/api/fetch": do_fetch, "/api/save": do_save, "/api/send": do_send, "/api/hide": do_hide, "/api/check": do_check}
 
 
 # ---------- 登录 ----------

@@ -8,6 +8,7 @@
 
 登录导入网页，贴上文章链接，点“抓取并排版”。看过预览后勾选确认，点“存进公众号草稿箱”。标题、作者、摘要和封面可以在网页里改，正文到公众号后台改。
 
+- 列表里的“移出”只是不再显示，可以放回；文件不删，公众号后台的草稿也不受影响。名单在 `articles/hidden.json`。
 - 网页服务是 `web/server.py`，只监听本机 `127.0.0.1:4197`，由 Cloudflare 隧道对外。
 - 查看登录账号：`cat ~/.config/web2wechat/登录信息.txt`。修改：`python3 web/server.py passwd`。
 - 服务状态：`systemctl --user status web2wechat`。重启后要重新登录。

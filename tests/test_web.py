@@ -274,6 +274,24 @@ code, r = api("/api/send", {"folder": U, "print": info(U)["print"], "confirm": T
 check("上传的网页存进草稿箱", r.get("ok") and len(drafts) == before + 1 and drafts[f"D{before + 1}"]["content_source_url"] == "" and "授权：待填写" not in (w.ARTICLES / "upload" / U / "导入记录.md").read_text("utf-8"), r)
 drafts.clear()
 
+# 移出列表
+def shown():
+    data = json.loads(re.search(r'id="data">(.*?)</script>', ask("GET", "/", headers={"Cookie": COOKIE})[1], re.S)[1])["list"]
+    return {x["folder"]: x["hidden"] for x in data}
+
+
+files = lambda: {str(p): p.read_bytes() for p in (w.ARTICLES / "upload" / U).rglob("*") if p.is_file()}
+kept = files()
+code, r = api("/api/hide", {"folder": U, "hidden": True})
+check("移出列表后不再显示，别的不受影响", code == 200 and shown()[U] is True and shown()[F] is False)
+check("移出时文件一个不少，仍算已导入", files() == kept and info(U)["status"] == "done")
+check("没登录不能移出", api("/api/hide", {"folder": F, "hidden": True}, Cookie="")[0] == 403 and shown()[F] is False)
+check("移出不存在的文章会报错", api("/api/hide", {"folder": "../x", "hidden": True})[0] == 400)
+check("可以放回", api("/api/hide", {"folder": U, "hidden": False})[0] == 200 and shown()[U] is False)
+api("/api/hide", {"folder": U, "hidden": True})
+api("/api/hide", {"folder": F, "hidden": True})
+check("重新上传或贴链接会自动放回", upload(webpage())[1] == {"folder": U} and api("/api/fetch", {"link": link})[1] == {"folder": F} and not any(shown().values()), shown())
+
 # 存草稿
 good = lambda f=F, **k: {"folder": f, "print": info(f)["print"], "confirm": True, **k}
 calls.clear()
