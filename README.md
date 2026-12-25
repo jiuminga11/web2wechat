@@ -47,6 +47,20 @@
 
 首次使用要在自己的终端运行 `python3 -I scripts/push_draft.py setup` 录入密钥，并在[微信开发者平台](https://developers.weixin.qq.com/platform/)把本机公网 IP 加入 API IP 白名单。
 
+## 上传单独的网页
+
+在导入网页选一个 `.html` 文件（最大 30MB），其余步骤相同。命令行写法：
+
+```bash
+python3 -I scripts/sources/webpage.py add <网页文件>
+```
+
+- 只解析，不运行网页里的脚本。靠脚本才显示内容的网页，要先在浏览器里另存为单个文件。
+- 看得见的文字都放进正文，与原网页逐字比对；按钮、菜单和隐藏文字不放，在文章页逐条列出。
+- 图片要包含在文件里。放在别的网站上的图片不会下载，会给出提醒。
+- 视频不能随草稿一起存，原位放封面图，视频在文章页下载后到公众号后台上传。
+- 公式、动图和复杂的矢量图不支持。
+
 ## PDF 文章
 
 `scripts/pdf_article.py` 按字号、颜色、竖条和底色判断标题、引用、公式、列表和表格。文字保证与 PDF 一致，对不上就不写文件；标题级别和分段是推断的，要在预览里看一眼。
@@ -73,7 +87,7 @@
 | `scripts/push_draft.py` | 录入密钥、只读检查、新建草稿并回读核对 |
 | `scripts/sources/` | 各来源的抓取模块 |
 | `tests/test_push_draft.py` | 用模拟接口测试导入脚本 |
-| `tests/test_xiangenhu.py`、`tests/test_pdf.py` | 用模拟网站和小 PDF 测试抓取、转换和比对 |
+| `tests/test_xiangenhu.py`、`tests/test_pdf.py`、`tests/test_webpage.py` | 用模拟网站、小 PDF 和小网页测试抓取、转换和比对 |
 | `web/` | 导入网页：服务、页面和 systemd 单元 |
 | `tests/test_web.py`、`tests/check_web.cjs` | 用模拟接口测试导入网页，可加浏览器完整流程 |
 | `tests/check_preview.cjs` | 检查手机宽度显示和复制粘贴 |
@@ -83,6 +97,7 @@
 ```bash
 python3 -I tests/test_xiangenhu.py
 python3 -I tests/test_pdf.py
+python3 -I tests/test_webpage.py
 heavy-run --mem 512M -- python3 -I tests/test_web.py
 heavy-run --mem 512M -- python3 -I tests/test_push_draft.py articles/xiangenhu/28d95a24-ai-friend
 ```

@@ -1,5 +1,6 @@
 # 文章和抓取到的原件只留在本机
 /articles/
+/docs/*.html
 
 # 密钥不应出现在本目录，这里只是多一道防线
 credentials*.json

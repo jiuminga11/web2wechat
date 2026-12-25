@@ -1,5 +1,5 @@
 // 由 test_web.py 调用：在手机和桌面宽度下，从登录走到存草稿。密码从标准输入读。
-const [pw, chrome, base, link, picture, shots] = process.argv.slice(2);
+const [pw, chrome, base, link, picture, shots, webpage] = process.argv.slice(2);
 const { chromium } = require(pw);
 const fs = require("fs"), path = require("path");
 const must = (ok, what) => { console.log(ok ? "  好" : "  坏", what); if (!ok) throw Error(what); };
@@ -48,6 +48,20 @@ const must = (ok, what) => { console.log(ok ? "  好" : "  坏", what); if (!ok)
     must(await page.isDisabled("#send"), "再建一篇需要第二个确认");
     await page.setViewportSize({ width: 1280, height: 900 });
     await fits("桌面"); await page.screenshot({ path: path.join(shots, "4-desktop.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base);
+    await page.setInputFiles("#page", webpage);
+    await fits("带上传的首页"); await shot("5-upload");
+    await page.click("#up button");
+    await page.waitForURL("**/a/**");
+    must((await page.textContent("#m3")).includes("作者还没有填"), "上传后提示填作者");
+    must(await page.isVisible("#videos a"), "可以下载视频");
+    await page.fill("#author", "作者甲");
+    await page.click("#b-save");
+    await page.waitForFunction(() => document.querySelector("#m3").textContent.includes("已保存"));
+    await page.check("#c1");
+    must(await page.isEnabled("#send"), "填好后可以存草稿");
+    await fits("上传的文章页"); await shot("6-uploaded");
     must(errors.length === 0, "页面没有报错 " + errors.join("; "));
   } finally {
     await browser.close();

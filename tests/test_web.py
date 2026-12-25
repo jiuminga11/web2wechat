@@ -237,6 +237,43 @@ bare = info(r["folder"])
 code, r = api("/api/save", {**fields, "folder": bare["folder"], "cover": base64.b64encode(picture("red", "JPEG")).decode()})
 check("没有配图时提示选封面，选后正常", "选一张封面" in bare["problem"] and code == 200 and not r["article"]["problem"], (bare, r))
 
+# 上传单独的网页文件
+def upload(raw, name="页面.html", **headers):
+    r, text = ask("POST", "/api/upload", raw, {"Cookie": COOKIE, "X-Requested-With": "web2wechat", "X-File-Name": urllib.parse.quote(name), **headers})
+    return r.status, json.loads(text)
+
+
+def webpage(author="", text="第一段文字"):
+    uri = lambda raw, kind: f"data:{kind};base64,{base64.b64encode(raw).decode()}"
+    return (f'<html><head><meta charset="utf-8"><title>上传的网页</title><meta name="author" content="{author}"></head><body><button>按我</button><p>{text}，后面再写长一点，凑够字数。</p>'
+            f'<video src="{uri(b"0000ftypisom", "video/mp4")}" poster="{uri(picture("navy", "JPEG"), "image/jpeg")}"></video><p>结尾<script>alert(1)</script></p></body></html>').encode()
+
+
+check("没登录不能上传", upload(webpage(), Cookie="")[0] == 403)
+check("别的网站不能代为上传", upload(webpage(), **{"Sec-Fetch-Site": "cross-site"})[0] == 403)
+code, r = upload(webpage())
+U = r.get("folder")
+page = info(U)
+check("上传网页并排版", code == 200 and page["upload"] and "作者还没有填" in page["problem"] and page["cover"] == "img-1.jpg", (r, page))
+check("预览里没有脚本和按钮", (v := ask("GET", f"/view/{U}/", headers={"Cookie": COOKIE})[1]) and "第一段文字" in v and "alert" not in v and "按我" not in v, v)
+check("按钮和视频在提醒里", any("按我" in n for n in page["notes"]) and any("视频 1" in n for n in page["notes"]), page["notes"])
+r, _ = ask("GET", f"/file/{U}/{page['videos'][0]}", headers={"Cookie": COOKIE})
+check("视频可以下载，只当附件", r.status == 200 and "attachment" in r.getheader("Content-Disposition"))
+check("没登录不能下载视频", "attachment" not in (ask("GET", f"/file/{U}/video-1.mp4")[0].getheader("Content-Disposition") or ""))
+check("原网页不能直接打开", ask("GET", f"/file/{U}/page.html", headers={"Cookie": COOKIE})[0].status == 404)
+check("同一个文件再传一次直接打开", upload(webpage())[1] == {"folder": U})
+check("不是网页时说明原因", upload(b"%PDF-1.7")[0] == 400)
+check("没填作者不能存", api("/api/send", {"folder": U, "print": "", "confirm": True})[0] == 400)
+mine = {"folder": U, "title": "上传的网页", "author": "作者甲", "digest": "摘要"}
+check("原文链接写错不保存", api("/api/save", {**mine, "source_url": "javascript:alert(1)"})[0] == 400)
+code, r = api("/api/save", {**mine, "source_url": ""})
+check("填好作者后可以导入，原文链接可以不填", code == 200 and not r["article"]["problem"] and r["article"]["source_url"] == "", r)
+check("抓取的文章不能改原文链接", api("/api/save", {**fields, "source_url": "https://e.com/"})[1]["article"]["source_url"].startswith(w.source.SITE))
+before = len(drafts)
+code, r = api("/api/send", {"folder": U, "print": info(U)["print"], "confirm": True})
+check("上传的网页存进草稿箱", r.get("ok") and len(drafts) == before + 1 and drafts[f"D{before + 1}"]["content_source_url"] == "" and "授权：待填写" not in (w.ARTICLES / "upload" / U / "导入记录.md").read_text("utf-8"), r)
+drafts.clear()
+
 # 存草稿
 good = lambda f=F, **k: {"folder": f, "print": info(f)["print"], "confirm": True, **k}
 calls.clear()
@@ -281,7 +318,9 @@ if len(sys.argv) == 4:
     pic = TMP / "new.png"
     pic.write_bytes(picture("orange", "PNG", (3000, 2000)))
     before = len(drafts)
-    r = subprocess.run(["node", str(REPO / "tests/check_web.cjs"), *sys.argv[1:3], f"http://127.0.0.1:{PORT}", link, str(pic), sys.argv[3]], input=PASSWORD, text=True, capture_output=True)
+    html_file = TMP / "上传.html"
+    html_file.write_bytes(webpage(text="浏览器里上传的网页"))
+    r = subprocess.run(["node", str(REPO / "tests/check_web.cjs"), *sys.argv[1:3], f"http://127.0.0.1:{PORT}", link, str(pic), sys.argv[3], str(html_file)], input=PASSWORD, text=True, capture_output=True)
     print(r.stdout + r.stderr)
     check("浏览器完整流程", r.returncode == 0 and len(drafts) == before + 1 and list(drafts.values())[-1]["digest"] == "在网页里改过的摘要")
 

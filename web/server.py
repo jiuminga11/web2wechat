@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""公众号导入网页：贴链接 → 抓取排版 → 看预览 → 本人确认后存进草稿箱。
+"""公众号导入网页：贴链接或上传网页文件 → 抓取排版 → 看预览 → 本人确认后存进草稿箱。
 
 只监听本机，由 Cloudflare 隧道对外，登录后才能用。
   server.py          启动
@@ -45,6 +45,9 @@ _spec = importlib.util.spec_from_file_location("xiangenhu", REPO / "scripts/sour
 source = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(source)
 SITE = source.SITE
+_spec = importlib.util.spec_from_file_location("webpage", REPO / "scripts/sources/webpage.py")
+webpage = sys.modules["webpage"] = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(webpage)
 
 PAGE = (Path(__file__).with_name("page.html")).read_text("utf-8")
 SCRIPT = "'sha256-%s'" % base64.b64encode(hashlib.sha256(PAGE.split("<script>")[1].split("</script>")[0].encode()).digest()).decode()
@@ -98,8 +101,12 @@ def status(folder):
     return "new"
 
 
+def siblings_of(short):
+    return source.saved_versions(ARTICLES, short)
+
+
 def siblings(root):
-    return source.saved_versions(ARTICLES, root.name.split("-")[0])
+    return siblings_of(root.name.split("-")[0])
 
 
 def fingerprint(root):
@@ -114,6 +121,8 @@ def problem(root):
     if issue := unready(root):
         return issue
     meta, _ = read_meta(root)
+    if empty := [label for k, (label, _) in LIMITS.items() if not meta[k].strip()]:
+        return f"{'、'.join(empty)}还没有填，请填好后保存"
     return "；".join(f"{label}有 {len(meta[k])} 字，最多 {limit} 字，请改短后保存" for k, (label, limit) in LIMITS.items() if len(meta[k]) > limit)
 
 
@@ -137,6 +146,7 @@ def describe(root):
     rec = (root / "导入记录.md").read_text("utf-8") if (root / "导入记录.md").is_file() else ""
     return {
         "notes": re.findall(r"^- 排版取舍：(.+)$", rec, re.M),
+        "upload": root.parent.name == "upload", "videos": sorted(p.name for p in (root / "source").glob("video-*")),
         "folder": root.name, **{k: meta[k] for k in (*LIMITS, "source_url")}, "problem": issue,
         "print": "" if issue else fingerprint(root), "cover": Path(meta["cover"]).name if (root / meta["cover"]).is_file() else "",
         "status": status(root.name), "version": next((v for p, v in saved if p == root), 1), "latest": latest,
@@ -200,6 +210,20 @@ def do_fetch(q):
     return {"job": JOB["id"]}
 
 
+def do_upload(raw, name):
+    """上传单独的网页文件。只解析，不运行里面的脚本。"""
+    short = hashlib.sha256(raw).hexdigest()[:8]
+    if saved := siblings_of(short):
+        return {"folder": saved[0][0].name}
+    try:
+        root = webpage.add(raw, name, ARTICLES)
+    except webpage.Stop as e:
+        raise Bad(str(e)) from None
+    with contextlib.suppress(Bad):  # 没有封面等，到文章页里处理
+        layout(root)
+    return {"folder": root.name}
+
+
 def fetch_job(link, version, name):
     """在后台抓取和排版。BUSY 由发起的请求占用，这里负责释放。"""
     def progress(done, total):
@@ -229,6 +253,11 @@ def do_save(q):
         if not v or len(v) > limit or v.endswith("---"):
             raise Bad(f"{label}要填 1 到 {limit} 字，现在是 {len(v)} 字")
         changes[k] = v
+    if root.parent.name == "upload":
+        url = str(q.get("source_url", "")).strip()
+        if url and not re.fullmatch(r"https?://[^\s<>\"]{3,500}", url):
+            raise Bad("原文链接要以 http:// 或 https:// 开头，也可以不填")
+        changes["source_url"] = url
     if q.get("cover"):
         try:
             data = base64.b64decode(str(q["cover"]), validate=True)
@@ -246,6 +275,8 @@ def do_save(q):
         changes["cover"] = f"./images/cover-{n}.jpg"
     write_meta(root, **changes)
     note(root, 标题=changes["title"])
+    if root.parent.name == "upload":
+        note(root, 作者=changes["author"])
     layout(root)
     return {"article": describe(root)}
 
@@ -373,6 +404,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(303, extra=[("Location", "/"), ("Set-Cookie", "w2w=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax")])
             if m := re.fullmatch(r"/a/([a-z0-9-]+)", path):
                 return self.page({"article": describe(article(m[1]))})
+            if m := re.fullmatch(r"/file/([a-z0-9-]+)/(video-\d+\.(?:mp4|webm|mov))", path):
+                video = article(m[1]) / "source" / m[2]
+                if not video.is_file():
+                    return self.text(404, "没有这个视频")
+                return self.send(200, video.read_bytes(), "application/octet-stream", [("Content-Disposition", f'attachment; filename="{m[2]}"')])
             if m := re.fullmatch(r"/view/([a-z0-9-]+)/([\w-]+\.jpg)?", path):
                 root = article(m[1])
                 if m[2]:
@@ -394,19 +430,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.json(403, {"error": "登录已失效，请刷新页面重新登录"})
         if self.headers.get("X-Requested-With") != "web2wechat" or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
             return self.json(403, {"error": "请求来源不对"})
-        if not size.isdigit() or int(size) > 2_000_000:
-            return self.json(413, {"error": "内容太大，没有处理"})
+        upload = self.path == "/api/upload"
+        if not size.isdigit() or int(size) > (webpage.LIMIT if upload else 2_000_000):
+            return self.json(413, {"error": f"文件太大，最多 {webpage.LIMIT // 1_000_000}MB" if upload else "内容太大，没有处理"})
+        q = self.rfile.read(int(size))
         try:
-            q = json.loads(self.rfile.read(int(size)))
-            if not isinstance(q, dict):
+            if len(q) != int(size):
                 raise ValueError
+            if not upload:
+                q = json.loads(q)
+                if not isinstance(q, dict):
+                    raise ValueError
         except ValueError:
-            return self.json(400, {"error": "请求内容不完整，请重试"})
+            return self.json(400, {"error": "没有传完整，请重试"})
         if not BUSY.acquire(blocking=False):
             return self.json(409, {"error": "正在处理上一个操作，请稍等再试"})
         out = {}
         try:
-            code, out = 200, API[self.path](q)
+            code, out = 200, do_upload(q, urllib.parse.unquote(self.headers.get("X-File-Name", ""))) if upload else API[self.path](q)
         except Bad as e:
             code, out = 400, {"error": str(e)}
         except Exception as e:
@@ -421,7 +462,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         size = self.headers.get("Content-Length", "")
         self.close_connection = True
-        if self.path in API:
+        if self.path in API or self.path == "/api/upload":
             return self.api(size)
         if self.path != "/login" or not size.isdigit() or int(size) > 2000:
             return self.text(400, "请求不对")

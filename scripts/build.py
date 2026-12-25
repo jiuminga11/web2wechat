@@ -179,8 +179,9 @@ def render(body):
         if not block:
             continue
         lines = block.split("\n")
-        if m := re.fullmatch(r"!\[(.*?)\]\((.*?)\)", block):
-            out.append(f'<!--image--><p style="margin:0 0 20px;"><img src="{Path(m[2]).name}" alt="{html.escape(m[1])}" style="display:block;width:100%;"></p><!--/image-->')
+        if m := re.fullmatch(r'!\[(.*?)\]\((\S*?)(?: "(\d+)")?\)', block):
+            width = f"width:{m[3]}px;max-width:100%;margin:0 auto" if m[3] else "width:100%"  # 小图和二维码不拉满
+            out.append(f'<!--image--><p style="margin:0 0 20px;"><img src="{Path(m[2]).name}" alt="{html.escape(m[1])}" style="display:block;{width};"></p><!--/image-->')
         elif m := re.fullmatch(r"(#{2,4}) (.+)", block):
             out.append(f'<p style="{H[len(m[1])]}">{inline(m[2])}</p>')
         elif block.startswith(">"):
@@ -234,11 +235,14 @@ def make_image(root, ref):
         img = img.convert("RGBA")
         img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)
     name = f"{m[1]}.jpg"
-    for p in (root / "images" / name, root / "preview" / name):
-        img.convert("RGB").save(p, quality=90, optimize=True)
-    if p.stat().st_size >= 1_000_000:
-        raise SystemExit(f"{name} 转成 JPG 后达到 1MB，微信不收，请先缩小 source/ 里的原图")
-    return name
+    for side, quality in ((None, 90), (1600, 88), (1200, 80)):  # 微信只收 1MB 以内的图，超过就缩小
+        if side:
+            img.thumbnail((side, side * 3))
+        for p in (root / "images" / name, root / "preview" / name):
+            img.convert("RGB").save(p, quality=quality, optimize=True)
+        if p.stat().st_size < 1_000_000:
+            return name
+    raise SystemExit(f"{name} 缩小后仍达到 1MB，微信不收，请先缩小 source/ 里的原图")
 
 
 def image_rows(cover, rendered):
@@ -308,7 +312,7 @@ def main():
     (root / "images").mkdir(exist_ok=True)
     rendered = render(body)
     cover = make_image(root, meta["cover"])
-    for ref in dict.fromkeys(re.findall(r"^!\[.*?\]\((.*?)\)\s*$", body, re.M)):
+    for ref in dict.fromkeys(re.findall(r'^!\[.*?\]\((\S*?)(?: "\d+")?\)\s*$', body, re.M)):
         if ref != meta["cover"]:
             make_image(root, ref)
     clean = re.sub(r"<!--image-->.*?<!--/image-->\n?", "", rendered, flags=re.S)

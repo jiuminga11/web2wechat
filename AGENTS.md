@@ -34,7 +34,7 @@
 
 ## 开发与验证
 
-- 改动 PDF 或公式的转换后运行 `tests/test_pdf.py` 和 `tests/test_xiangenhu.py`；第一篇文章的自动转换结果须与人工定稿一致。
+- 改动 PDF 或公式的转换后运行 `tests/test_pdf.py` 和 `tests/test_xiangenhu.py`，改动网页文件的解析后运行 `tests/test_webpage.py`；第一篇文章的自动转换结果须与人工定稿一致。
 - 改动 `web/` 或抓取、排版脚本后运行 `tests/test_web.py`，再执行 `systemctl --user restart web2wechat` 生效。
 - 改动 `push_draft.py` 后运行 `tests/test_push_draft.py`，它使用本机模拟接口。不得用真实账号做测试。
 - 浏览器检查和图片处理按全局规则通过 `heavy-run` 运行。
