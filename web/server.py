@@ -214,9 +214,10 @@ def do_fetch(q):
         _, short, in_link = source.parse_link(link)
         version = version or in_link
         saved = source.saved_versions(ARTICLES, short)
-        if hit := [p for p, v in saved if version in (None, v)]:
-            set_hidden(hit[-1].name, False)
-            return {"folder": hit[-1].name}
+        if hit := [(v, p.name) for p, v in saved if version in (None, v)]:
+            folder = max(hit)[1]  # 没指定版本时打开最新一版
+            set_hidden(folder, False)
+            return {"folder": folder}
     except source.Stop as e:
         raise Bad(str(e)) from None
     JOB.update(id=JOB["id"] + 1, state="run", text="正在读取文章信息…", folder="", error="")
