@@ -86,8 +86,31 @@ def write_text(path, text):
     os.replace(tmp, path)
 
 
-def write_meta(root, **changes):
+def cover_on_top(meta, body):
+    """正文开头是不是封面那张图。"""
+    m = re.match(r"\s*!\[[^\]\n]*\]\((\S+?)(?: \"\d+\")?\)[ \t]*(?:\n|$)", body)
+    return m if m and m[1] == meta["cover"] else None
+
+
+def put_cover(root, meta, body, cover, on):
+    """按 on 放上或去掉正文开头的封面图；换了封面时，开头这张也跟着换。"""
+    if now := cover_on_top(meta, body):
+        if on and cover == meta["cover"]:
+            return body
+        body = body[now.end():]
+    if not on:
+        return "\n" + body.lstrip("\n")
+    alt = ""
+    if cover == "./images/card.jpg" and (root / "source/meta.json").is_file():  # 网站配图带有说明
+        alt = (json.loads((root / "source/meta.json").read_text("utf-8")).get("illustration") or {}).get("alt") or ""
+    alt = re.sub(r"[\[\]()\n]", " ", alt).strip()
+    return f"\n![{alt}]({cover})\n\n" + body.lstrip("\n")
+
+
+def write_meta(root, top=None, **changes):
     meta, body = read_meta(root)
+    on = bool(cover_on_top(meta, body)) if top is None else top
+    body = put_cover(root, meta, body, changes.get("cover", meta["cover"]), on)
     front = "".join(f"{k}: {v}\n" for k, v in {**meta, **changes}.items())
     write_text(root / "article.md", f"---\n{front}---\n{body}")
 
@@ -179,7 +202,7 @@ def describe(root):
         "print": "" if issue else fingerprint(root), "cover": Path(meta["cover"]).name if (root / meta["cover"]).is_file() else "",
         "status": status(root.name), "version": next((v for p, v in saved if p == root), 1), "latest": latest,
         "others": [{"folder": p.name, "version": v, "status": status(p.name)} for p, v in saved if p != root],
-        "links": body.partition("\n[^")[0].count("](http"), "ai": "Agent" in entry.get("author", ""),
+        "top": bool(cover_on_top(meta, body)), "links": body.partition("\n[^")[0].count("](http"), "ai": "Agent" in entry.get("author", ""),
     }
 
 
@@ -317,7 +340,7 @@ def do_save(q):
             n += 1
         (root / "source" / f"cover-{n}.jpg").write_bytes(data)  # 原来的图保留
         changes["cover"] = f"./images/cover-{n}.jpg"
-    write_meta(root, **changes)
+    write_meta(root, top=q["top"] if type(q.get("top")) is bool else None, **changes)
     note(root, 标题=changes["title"])
     if root.parent.name == "upload":
         note(root, 作者=changes["author"])

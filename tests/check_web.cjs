@@ -35,8 +35,12 @@ const must = (ok, what) => { console.log(ok ? "  好" : "  坏", what); if (!ok)
     await page.setInputFiles("#file", picture);
     await page.waitForFunction(() => document.querySelector("#cover").src.startsWith("blob:"));
     await page.waitForFunction(() => document.querySelector("#cover").naturalWidth > 0);
+    must(!(await page.isChecked("#lead")), "默认不把封面放进正文");
+    await page.check("#lead");
     await page.click("#b-save");
     await page.waitForFunction(() => document.querySelector("#m3").textContent.includes("已保存"));
+    await frame.locator('img[src="cover-1.jpg"]').waitFor();
+    must(await page.isChecked("#lead"), "勾选后预览开头出现封面图");
     must((await page.getAttribute("#cover", "src")).includes("cover-1.jpg"), "封面已换");
     must(!(await page.isChecked("#c1")), "修改后要重新确认");
     await fits("文章页"); await shot("2-article");
