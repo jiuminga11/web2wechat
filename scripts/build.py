@@ -182,8 +182,11 @@ def endnotes(notes):
     """文末的注释。里面的链接直接写出网址，不和“文中链接”混着编号。"""
     if not notes:
         return ""
-    url = lambda m: f'{m[1]}<span style="{NOTEURL}"> {m[2]} </span>'
-    items = "".join(f'<p style="{NOTE}">{html.escape(n)} ' + re.sub(r'\[([^\[\]]+)\]\((https?://[^\s()<>"]+)\)', url, inline(t)) + "</p>" for n, t in notes)
+    items = ""
+    for n, t in notes:
+        urls = []
+        text = re.sub(r'\[([^\[\]]+)\]\((https?://[^\s()<>"]+)\)', lambda m: urls.append(m[2]) or m[1], inline(t))
+        items += f'<p style="{NOTE}">{html.escape(n)} {text}' + "".join(f'<span style="{NOTEURL}"> {u}</span>' for u in dict.fromkeys(urls)) + "</p>"
     return f'\n<section style="{NOTES}"><p style="{NOTEHEAD}">注释</p>{items}</section>'
 
 
