@@ -697,11 +697,17 @@ def add(raw, filename, articles=REPO / "articles"):
     return root
 
 
-def check(root):
+def verify(root):
+    """重新核对一篇已排版的文章，返回 (说明, 错误, 提醒)。"""
     chars, diffs = compare((root / "source/page.html").read_bytes(), json.loads((root / "source/removed.json").read_text("utf-8")), (root / "draft.html").read_text("utf-8"))
+    return f"{chars} 字", diffs, []
+
+
+def check(root):
+    done, diffs, _ = verify(root)
     if diffs:
         raise Stop(f"[逐字比对] 有 {len(diffs)} 处差异，请逐处确认\n" + "\n".join(diffs))
-    print(f"[逐字比对] 通过：{chars} 字")
+    print(f"[逐字比对] 通过：{done}")
 
 
 if __name__ == "__main__":

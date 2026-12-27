@@ -48,13 +48,27 @@ check("看不出来的链接写进说明", got and any("e.com/hidden" in n for n
 html = x.build.render(got.body)
 check("红框排成红色", html.count(x.build.REDBOX) == 1 and html.count(x.build.QUOTE) == 1)
 check("注释编号是上标，注释在文末，网址写在后面", html.count(f'<sup style="{x.build.MARK}">') == 3 and html.index("第一条注释") > html.index("网页</span>") and "https://e.com/note" in html and html.count(">[1]</sup>") == 1, html[-900:])
-same = lambda r=got.removed, h=html, d=data: x.compare_pdf(d, r, h, got_moved)[1]
-got_moved = got.moved
-check("比对：一致时通过", not same())
+moved = got.moved
+verify = lambda r=got.removed, h=html, m=moved: x.pdf_check.check(data, r, m, h, title)[1:]
+same = lambda **k: verify(**k)[0]
+check("比对：一致时通过，也没有提醒", verify() == ([], []), verify())
 for name, a, b in (("少一个字", "最后一段", "最后段"), ("改一个字", "编号一", "编号二"), ("丢一段", "引用一句话。", ""), ("丢一条注释", "第二条注释很长，换行才写完。", ""), ("注释编号错", ">2</sup>", ">3</sup>"), ("丢表格里的字", "b 和 c", "b 和")):
     check(f"比对：能发现{name}", same(h=html.replace(a, b)))
 fake = next((p, r.text, [n]) for p, pg in enumerate(x.pdf.pdf_layout.read(data), 1) for n, r in enumerate(pg.runs) if p == 3 and r.text == "小标签")
 check("比对：正文被当成页眉时能发现", same(r=[*got.removed, fake], h=html.replace("小标签", "", 2).replace("小标签", "")))
+
+# 转换程序判断错时，核对要能独立发现
+page3 = [(p, n, r) for p, pg in enumerate(x.pdf.pdf_layout.read(data), 1) for n, r in enumerate(pg.runs)]
+note3 = [n for p, n, r in page3 if p == 3 and 47 <= r.y <= 54]
+lost = [*got.removed, (3, "脚注被当成页脚", note3)]
+gone3 = re.sub(rf'<p style="{re.escape(x.build.NOTE)}">3 .*?</p>', "", html)
+errors, warnings = verify(r=lost, h=gone3, m=[m for m in moved if m[0] != 3])
+check("核对：脚注被当成页脚丢掉时能发现", any("第三条" in e and "不像页眉页脚" in e for e in errors), errors)
+check("核对：丢了注释时编号对不上", any("注释编号" in w for w in warnings), warnings)
+for name, a, b, expect in (("上标变成普通数字", f'<sup style="{x.build.MARK}">1</sup>', "1", "上标"), ("普通数字变成上标", "b 和 c", f'<sup style="{x.build.MARK}">b</sup> 和 c', "上标"),
+                           ("丢了加粗", f'<strong style="color:{x.build.GREEN};">先想。</strong>', "先想。", "加粗"), ("丢了链接网址", "https://e.com/x", "", "链接"), ("丢了注释网址", "https://e.com/note", "", "链接")):
+    errors, warnings = verify(h=html.replace(a, b))
+    check(f"核对：能发现{name}", a in html and not errors and warnings and expect in warnings[0], (errors, warnings))
 
 got, _ = convert(data, "网站上的另一个标题")
 check("首页标题对不上时保留并提醒", got and "测试文章" in got.body and any("标题" in n for n in got.notes))

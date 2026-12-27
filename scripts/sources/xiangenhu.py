@@ -36,7 +36,7 @@ def load(name):
     return module
 
 
-build, _, pdf = load("build"), load("pdf_layout"), load("pdf_article")
+build, _, pdf, pdf_check = load("build"), load("pdf_layout"), load("pdf_article"), load("pdf_check")
 
 SITE = "https://web.xiangenhu.info"
 SLUG = r"essay-([0-9a-f]{8})[0-9a-f]{16}"
@@ -375,21 +375,19 @@ def compare(source, rendered):
     return len(a), sum(len(re.sub(r"\s", "", t)) for _, t, _, _ in a), diffs
 
 
-def compare_pdf(data, removed, rendered, moved=()):
-    """PDF 除去 removed 后的文字与排版结果逐字比对，返回 (字数, 差异说明列表)。忽略空白、全半角和列表圆点。"""
-    body = rendered.partition(f'<section style="{build.REFS}">')[0]
-    body = re.sub(rf'<sup style="{re.escape(build.SUP)}">\[\d+\]</sup>', "", body)
-    body = re.sub(rf'<p style="{re.escape(build.NOTEHEAD)}">.*?</p>|<span style="{re.escape(build.NOTEURL)}">.*?</span>', "", body)
-    if wrong := pdf.misplaced(data, removed):
-        return 0, [f"第 {wrong[0]} 页的“{wrong[1]}”被当成了页眉页脚，但它夹在正文中间"]
-    a = pdf.norm(pdf.source_text(data, removed, moved))
-    b = pdf.norm(html.unescape(re.sub(r"<[^>]+>", "", body)))
-    drawn = lambda s: re.sub("[•☐]", "", s)  # 圆点和勾选框在 PDF 里是图形
-    a, b = drawn(a), drawn(b)
-    if a == b:
-        return len(a), []
-    ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
-    return len(a), [f"PDF[{a[i:j]}]  排版[{b[k:l]}]  位置在“{a[max(0, i - 10):i]}”之后" for op, i, j, k, l in ops if op != "equal"]
+def verify(root):
+    """重新核对一篇已排版的文章，返回 (说明, 错误, 提醒)。"""
+    src, rendered = root / "source", (root / "draft.html").read_text("utf-8")
+    saved = sorted(src.glob("version-*.json")) or [src / "meta.json"]
+    entry = json.loads(saved[-1].read_text("utf-8"))
+    if entry.get("html"):
+        paragraphs, chars, diffs = compare(entry["html"], rendered)
+        return f"{paragraphs} 段，{chars} 字，加粗和链接也一致", diffs, []
+    if not (src / "removed.json").is_file():
+        return "", [], ["这篇是手工整理的 PDF，没有自动核对"]
+    load = lambda name: json.loads((src / name).read_text("utf-8")) if (src / name).is_file() else []
+    chars, errors, warnings = pdf_check.check((src / "article.pdf").read_bytes(), load("removed.json"), load("moved.json"), rendered, entry.get("title", ""))
+    return f"{chars} 字" + ("" if warnings else "，上标、加粗和链接也一致"), errors, warnings
 
 
 # ---------- 命令 ----------
@@ -456,7 +454,7 @@ def from_pdf(data, title, alt):
         got = pdf.convert(data, title)
         if got.cover_inside and alt is not None:  # PDF 首页的大图就是网站配图
             got.body = f"![{re.sub(r'[^\w，。、；：？！“”（） .,-]', '', alt)}](./images/card.jpg)\n\n{got.body}"
-        chars, diffs = compare_pdf(data, got.removed, build.render(got.body), got.moved)
+        chars, diffs, warnings = pdf_check.check(data, got.removed, got.moved, build.render(got.body), title)
     except pdf.PdfError as e:
         raise Stop(f"[读取 PDF] 失败：{e}") from None
     except SystemExit as e:
@@ -464,6 +462,7 @@ def from_pdf(data, title, alt):
     if diffs:
         raise Stop(f"[逐字比对] 有 {len(diffs)} 处不一致，没有写入文件\n" + "\n".join(d[:200] for d in diffs[:5]))
     print(f"[逐字比对] 通过：{chars} 字")
+    got.notes += warnings
     return got
 
 
@@ -548,26 +547,15 @@ def fetch(link, version=None, name=None, articles=REPO / "articles", site=SITE, 
 
 
 def check(root):
-    saved = sorted((root / "source").glob("version-*.json")) or [root / "source/meta.json"]
     draft = root / "draft.html"
-    if not saved[-1].is_file() or not draft.is_file():
+    if not (root / "source/meta.json").is_file() or not draft.is_file():
         raise Stop("[逐字比对] 缺少 source/ 里的原文或 draft.html，请先抓取并运行 build.py")
     if draft.stat().st_mtime < (root / "article.md").stat().st_mtime:
         raise Stop("[逐字比对] draft.html 比 article.md 旧，请先运行 build.py")
-    source = json.loads(saved[-1].read_text("utf-8")).get("html")
-    if not source and (root / "source/removed.json").is_file():
-        moved = root / "source/moved.json"
-        chars, diffs = compare_pdf((root / "source/article.pdf").read_bytes(), json.loads((root / "source/removed.json").read_text("utf-8")), draft.read_text("utf-8"),
-                                   json.loads(moved.read_text("utf-8")) if moved.is_file() else [])
-        if diffs:
-            raise Stop(f"[逐字比对] 有 {len(diffs)} 处差异，请逐处确认\n" + "\n".join(diffs))
-        return print(f"[逐字比对] 通过：{chars} 字")
-    if not source:
-        raise Stop("[逐字比对] 这篇是手工整理的 PDF，请用 check_pdf.py")
-    paragraphs, chars, diffs = compare(source, draft.read_text("utf-8"))
-    if diffs:
-        raise Stop(f"[逐字比对] 有 {len(diffs)} 处差异，请逐处确认\n" + "\n".join(diffs))
-    print(f"[逐字比对] 通过：{paragraphs} 段，{chars} 字，加粗和链接也一致")
+    done, errors, warnings = verify(root)
+    if errors:
+        raise Stop(f"[逐字比对] 有 {len(errors)} 处问题，请逐处确认\n" + "\n".join(errors))
+    print(f"[逐字比对] 通过：{done}" if done else "[逐字比对] 没有进行，请用 check_pdf.py", *[f"提醒：{w}" for w in warnings], sep="\n")
 
 
 def main():

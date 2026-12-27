@@ -505,19 +505,6 @@ def write(blocks, spaced):
     return "\n\n".join(out)
 
 
-def source_text(data, removed, moved=()):
-    """重新读一遍 PDF，按绘制顺序给出除 removed 以外的全部文字，moved 里的脚注排在最后，供逐字比对。"""
-    gone = {(page, n) for page, _, ns in removed for n in ns}
-    later = {(page, n) for page, ns in moved for n in ns}
-    out, tail = [], []
-    for i, p in enumerate(pdf_layout.read(data), 1):
-        for n, r in enumerate(p.runs):
-            fix_text(r)
-            if (i, n) not in gone:
-                (tail if (i, n) in later else out).append(r.text)
-    return "".join(out + tail)
-
-
 def misplaced(data, removed):
     """核对 removed：除首页的标题署名外，去掉的文字必须整个在当页正文的上方或下方。"""
     for i, p in enumerate(pdf_layout.read(data), 1):

@@ -191,6 +191,11 @@ for bad in ("../../etc", "..", "x/y", "", None):
     check(f"文件夹名不对时拒绝：{bad}", api("/api/save", {"folder": bad, "title": "a", "author": "b", "digest": "c"})[0] == 400)
 
 
+def info(folder):
+    text = ask("GET", f"/a/{folder}", headers={"Cookie": COOKIE})[1]
+    return json.loads(re.search(r'id="data">(.*?)</script>', text, re.S)[1])["article"]
+
+
 # PDF 文章在后台抓取
 link5, body5 = pdf_essay(5)
 hold.clear()
@@ -204,16 +209,21 @@ hold.set()
 code, r = finish(number)
 root5 = w.ARTICLES / "xiangenhu" / r["folder"]
 check("PDF 文章抓取并排版", code == 200 and w.read_meta(root5)[1].strip() == body5 and (root5 / "draft.html").is_file(), r)
+page5 = info(root5.name)
+check("文章页显示核对结果和没放进正文的文字", "字" in page5["check"]["done"] and not page5["check"]["errors"] and any("胡思有迹" in t for t in page5["left"]), page5)
+kept5 = (root5 / "draft.html").read_text("utf-8")
+(root5 / "draft.html").write_text(kept5.replace("最后一段", "最后段"), "utf-8")
+broken = info(root5.name)
+calls.clear()
+code, r = api("/api/send", {"folder": root5.name, "print": broken["print"], "confirm": True})
+check("和原文对不上时不能存草稿", broken["check"]["errors"] and code == 400 and "对不上" in r["error"] and not calls, (broken["check"], r))
+(root5 / "draft.html").write_text(kept5, "utf-8")
+check("改回来后恢复正常", not info(root5.name)["check"]["errors"])
 chk = subprocess.run([sys.executable, "-I", str(REPO / "scripts/sources/xiangenhu.py"), "check", str(root5)], capture_output=True, text=True)
 check("排版后可以再比对一次", chk.returncode == 0 and "通过" in chk.stdout, chk.stdout + chk.stderr)
 site[f"/api/writings/essay-00000006{'ab' * 8}/pdf"] = None
 code, r = api("/api/fetch", {"link": essay(6, format="pdf", version2Date=None, pdfUrl=f"/api/writings/essay-00000006{'ab' * 8}/pdf")})
 check("PDF 下载失败会说明，之后还能继续用", code == 400 and "取 PDF" in r["error"] and api("/api/check", {})[1]["ok"], r)
-
-
-def info(folder):
-    text = ask("GET", f"/a/{folder}", headers={"Cookie": COOKIE})[1]
-    return json.loads(re.search(r'id="data">(.*?)</script>', text, re.S)[1])["article"]
 
 
 # 修改
@@ -256,6 +266,7 @@ U = r.get("folder")
 page = info(U)
 check("上传网页并排版", code == 200 and page["upload"] and "作者还没有填" in page["problem"] and page["cover"] == "img-1.jpg", (r, page))
 check("预览里没有脚本和按钮", (v := ask("GET", f"/view/{U}/", headers={"Cookie": COOKIE})[1]) and "第一段文字" in v and "alert" not in v and "按我" not in v, v)
+check("上传的网页也显示核对结果", "字" in page["check"]["done"] and any("按我" in t for t in page["left"]), page)
 check("按钮和视频在提醒里", any("按我" in n for n in page["notes"]) and any("视频 1" in n for n in page["notes"]), page["notes"])
 r, _ = ask("GET", f"/file/{U}/{page['videos'][0]}", headers={"Cookie": COOKIE})
 check("视频可以下载，只当附件", r.status == 200 and "attachment" in r.getheader("Content-Disposition"))

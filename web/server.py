@@ -117,6 +117,33 @@ def fingerprint(root):
     return h.hexdigest()
 
 
+CHECKED = {}  # 指纹 -> 核对结果，内容没变就不重复算
+
+
+def verify(root):
+    """与 source/ 里的原文重新核对一遍。"""
+    key = root.name, fingerprint(root)
+    if key not in CHECKED:
+        try:
+            done, errors, warnings = (webpage if root.parent.name == "upload" else source).verify(root)
+        except Exception as e:
+            print("核对出错", type(e).__name__, flush=True)
+            done, errors, warnings = "", ["核对程序出错，没有核对成功，请告诉维护人员"], []
+        CHECKED.clear()
+        CHECKED[key] = {"done": done, "errors": errors[:20], "warnings": warnings}
+    return CHECKED[key]
+
+
+def left_out(root):
+    """抓取时没有放进正文的文字，相同的只列一次。"""
+    p = root / "source/removed.json"
+    seen = {}
+    for item in json.loads(p.read_text("utf-8")) if p.is_file() else []:
+        text = re.sub(r"\s+", " ", str(item[1]))
+        seen.setdefault(re.sub(r"\d+", "#", text), []).append(text)
+    return [v[0] + (f"（类似的共 {len(v)} 处）" if len(v) > 1 else "") for v in seen.values()]
+
+
 def problem(root):
     if issue := unready(root):
         return issue
@@ -145,6 +172,7 @@ def describe(root):
     latest = max([1] + [int(m[1]) for k, v in entry.items() if v and (m := re.fullmatch(r"version(\d+)Date", k))])
     rec = (root / "导入记录.md").read_text("utf-8") if (root / "导入记录.md").is_file() else ""
     return {
+        "check": None if unready(root) else verify(root), "left": left_out(root),
         "notes": re.findall(r"^- 排版取舍：(.+)$", rec, re.M),
         "upload": root.parent.name == "upload", "videos": sorted(p.name for p in (root / "source").glob("video-*")),
         "folder": root.name, **{k: meta[k] for k in (*LIMITS, "source_url")}, "problem": issue,
@@ -306,6 +334,8 @@ def do_send(q):
         raise Bad(issue)
     if q.get("print") != fingerprint(root):
         raise Bad("内容和你看到的预览不一样了，请刷新页面再看一遍")
+    if verify(root)["errors"]:
+        raise Bad("正文和原文对不上，没有存进草稿箱。请刷新页面查看核对结果")
     now, others = status(root.name), [v for p, v in siblings(root) if p != root and status(p.name) != "new"]
     if not again and (now != "new" or others):
         raise Bad("这篇已经导入过或上次结果不明，需要另外确认才能再建一篇")

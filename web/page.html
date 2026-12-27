@@ -65,7 +65,7 @@ a.pick{text-decoration:none;margin-top:8px}.wide{width:100%}#warn{margin:0 0 16p
 <p><button class="wide" id="b-save">保存并重新排版</button></p></form>
 <div class="msg" id="m3" role="status" hidden></div>
 <p class="hint" id="from">来源：<a id="src" target="_blank" rel="noopener"></a></p>
-<p class="hint" id="vers"></p><div class="msg" id="notes" hidden></div><p id="videos"></p><p class="hint" id="links" hidden>正文里的外链在公众号里点不开，已改成编号，网址列在文末。</p>
+<p class="hint" id="vers"></p><div class="msg" id="check" hidden></div><details id="left" hidden><summary></summary><ul></ul></details><div class="msg" id="notes" hidden></div><p id="videos"></p><p class="hint" id="links" hidden>正文里的外链在公众号里点不开，已改成编号，网址列在文末。</p>
 <div class="part"><div class="msg bad" id="warn" hidden></div>
 <label class="ok"><input type="checkbox" id="c1"><span>我看过预览，内容没有问题，作者已授权发布这一篇</span></label>
 <label class="ok" id="l2" hidden><input type="checkbox" id="c2"><span id="t2"></span></label>
@@ -104,7 +104,7 @@ function wait(id,btn,box){
 function count(){for(var k in MAX){var n=Array.from($(k).value.trim()).length;$("n-"+k).textContent=n+" / "+MAX[k];$("n-"+k).className=n>MAX[k]?"over":""}}
 function ready(){
   var again=!$("l2").hidden;
-  $("send").disabled=busy||dirty||!!A.problem||!$("c1").checked||(again&&!$("c2").checked);
+  $("send").disabled=busy||dirty||!!A.problem||!!(A.check&&A.check.errors.length)||!$("c1").checked||(again&&!$("c2").checked);
   $("after").textContent=dirty?"有修改还没保存，请先保存并重新排版。":"只新建草稿，不会发表。"
 }
 function show(a){
@@ -116,7 +116,12 @@ function show(a){
   $("from").hidden=!a.source_url;if(a.source_url)$("src").textContent=$("src").href=a.source_url;
   $("l-url").hidden=!a.upload;$("source_url").value=a.source_url;
   $("videos").textContent="";a.videos.forEach(function(v,i){var b=el("a","下载视频 "+(i+1),"pick");b.href="/file/"+a.folder+"/"+v;$("videos").append(b," ")});
-$("links").hidden=!a.links;say("notes",a.notes.length?"请留意：\n"+a.notes.join("\n"):"");
+$("links").hidden=!a.links;
+  var c=a.check,bad=c&&c.errors.length;
+  say("check",!c?"":bad?"核对没有通过，不能存草稿：\n"+c.errors.join("\n"):(c.done?"已和原文逐字核对："+c.done:"")+(c.warnings.length?(c.done?"\n":"")+"请留意：\n"+c.warnings.join("\n"):""),bad||c&&c.warnings.length);
+  $("left").hidden=!a.left.length;$("left").querySelector("summary").textContent="没有放进正文的文字（"+a.left.length+" 种）";
+  var ul=$("left").querySelector("ul");ul.textContent="";a.left.forEach(function(t){ul.append(el("li",t,"hint"))});
+say("notes",a.notes.length?"请留意：\n"+a.notes.join("\n"):"");
   var v=$("vers");v.textContent="";
   if(a.latest>1){v.append("现在是第 "+a.version+" 版。");for(var i=1;i<=a.latest;i++)if(i!==a.version)(function(n){var b=el("button","改看第 "+n+" 版","text");b.type="button";b.onclick=function(){get(a.source_url.split("?")[0],n,b,"m3")};v.append(b," ")})(i)}
   var sent=a.others.filter(function(o){return o.status!=="new"}),w="";

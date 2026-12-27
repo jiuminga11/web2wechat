@@ -6,7 +6,7 @@
 
 ## 用网页导入
 
-登录导入网页，贴上文章链接，点“抓取并排版”。看过预览后勾选确认，点“存进公众号草稿箱”。标题、作者、摘要和封面可以在网页里改，正文到公众号后台改。
+登录导入网页，贴上文章链接，点“抓取并排版”。文章页会显示与原文核对的结果，以及没有放进正文的文字；核对不通过时不能存草稿。看过预览后勾选确认，点“存进公众号草稿箱”。标题、作者、摘要和封面可以在网页里改，正文到公众号后台改。
 
 - 列表里的“移出”只是不再显示，可以放回；文件不删，公众号后台的草稿也不受影响。名单在 `articles/hidden.json`。
 - 网页服务是 `web/server.py`，只监听本机 `127.0.0.1:4197`，由 Cloudflare 隧道对外。
@@ -64,7 +64,12 @@ python3 -I scripts/sources/webpage.py add <网页文件>
 
 ## PDF 文章
 
-`scripts/pdf_article.py` 按字号、颜色、竖条和底色判断标题、引用、公式、列表和表格。文字保证与 PDF 一致，对不上就不写文件；标题级别和分段是推断的，要在预览里看一眼。
+`scripts/pdf_article.py` 按字号、颜色、竖条和底色判断标题、引用、公式、列表和表格。转换后由 `scripts/pdf_check.py` 重新读一遍 PDF 来核对，不采用转换时的判断。
+
+- 会拦住：文字对不上，或去掉了不像页眉页脚的文字。
+- 会提醒：上标、加粗、链接、注释编号对不上。
+- 查不出：标题级别、分段、引用和表格的样子，要在预览里看一眼。
+
 
 - 去掉的只有页眉页脚、首页标题和署名，逐条记在 `source/removed.json`。
 - 注释编号排成上标，每页底部的脚注移到文末的“注释”里，网址直接写在注释后面。
@@ -85,6 +90,7 @@ python3 -I scripts/sources/webpage.py add <网页文件>
 | --- | --- |
 | `scripts/build.py` | `article.md` → `draft.html`（导入用）和 `preview/`（预览、复制粘贴用） |
 | `scripts/pdf_layout.py`、`scripts/pdf_article.py` | 读出 PDF 的文字和图形，转成 `article.md` |
+| `scripts/pdf_check.py` | 独立核对 PDF 与排版结果 |
 | `scripts/check_pdf.py` | 只用于手工整理的第一篇文章 |
 | `scripts/push_draft.py` | 录入密钥、只读检查、新建草稿并回读核对 |
 | `scripts/sources/` | 各来源的抓取模块 |
