@@ -47,9 +47,11 @@ check("看不出来的链接写进说明", got and any("e.com/hidden" in n for n
 
 html = x.build.render(got.body)
 check("红框排成红色", html.count(x.build.REDBOX) == 1 and html.count(x.build.QUOTE) == 1)
-same = lambda r=got.removed, h=html, d=data: x.compare_pdf(d, r, h)[1]
+check("注释编号是上标，注释在文末，网址写在后面", html.count(f'<sup style="{x.build.MARK}">') == 3 and html.index("第一条注释") > html.index("网页</span>") and "https://e.com/note" in html and html.count(">[1]</sup>") == 1, html[-900:])
+same = lambda r=got.removed, h=html, d=data: x.compare_pdf(d, r, h, got_moved)[1]
+got_moved = got.moved
 check("比对：一致时通过", not same())
-for name, a, b in (("少一个字", "最后一段", "最后段"), ("改一个字", "编号一", "编号二"), ("丢一段", "引用一句话。", ""), ("丢表格里的字", "b 和 c", "b 和")):
+for name, a, b in (("少一个字", "最后一段", "最后段"), ("改一个字", "编号一", "编号二"), ("丢一段", "引用一句话。", ""), ("丢一条注释", "第二条注释很长，换行才写完。", ""), ("注释编号错", ">2</sup>", ">3</sup>"), ("丢表格里的字", "b 和 c", "b 和")):
     check(f"比对：能发现{name}", same(h=html.replace(a, b)))
 fake = next((p, r.text, [n]) for p, pg in enumerate(x.pdf.pdf_layout.read(data), 1) for n, r in enumerate(pg.runs) if p == 3 and r.text == "小标签")
 check("比对：正文被当成页眉时能发现", same(r=[*got.removed, fake], h=html.replace("小标签", "", 2).replace("小标签", "")))

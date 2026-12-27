@@ -22,6 +22,7 @@ class Run:
     font: str
     color: tuple
     url: str = ""
+    sup: bool = False  # 注释编号：比同行小、位置抬高的数字
     marks: tuple = ()  # 每个字形的 (起点 x, 文字)，用来按链接范围切开
 
     @property

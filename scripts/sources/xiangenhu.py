@@ -375,13 +375,14 @@ def compare(source, rendered):
     return len(a), sum(len(re.sub(r"\s", "", t)) for _, t, _, _ in a), diffs
 
 
-def compare_pdf(data, removed, rendered):
+def compare_pdf(data, removed, rendered, moved=()):
     """PDF 除去 removed 后的文字与排版结果逐字比对，返回 (字数, 差异说明列表)。忽略空白、全半角和列表圆点。"""
     body = rendered.partition(f'<section style="{build.REFS}">')[0]
     body = re.sub(rf'<sup style="{re.escape(build.SUP)}">\[\d+\]</sup>', "", body)
+    body = re.sub(rf'<p style="{re.escape(build.NOTEHEAD)}">.*?</p>|<span style="{re.escape(build.NOTEURL)}">.*?</span>', "", body)
     if wrong := pdf.misplaced(data, removed):
         return 0, [f"第 {wrong[0]} 页的“{wrong[1]}”被当成了页眉页脚，但它夹在正文中间"]
-    a = pdf.norm(pdf.source_text(data, removed))
+    a = pdf.norm(pdf.source_text(data, removed, moved))
     b = pdf.norm(html.unescape(re.sub(r"<[^>]+>", "", body)))
     drawn = lambda s: re.sub("[•☐]", "", s)  # 圆点和勾选框在 PDF 里是图形
     a, b = drawn(a), drawn(b)
@@ -407,7 +408,7 @@ def record(meta, entry, version, latest, notes, removed):
     same = "转换后逐字一致"
     if removed:
         same += f"。去掉了页眉页脚和首页的标题、署名，共 {len(removed)} 处，逐条列在 source/removed.json"
-    if "](http" in meta["body"]:
+    if "](http" in re.split(r"\n\n\[\^", meta["body"])[0]:
         same += "。文中链接改为编号，网址列在文末"
     lines = [
         "# 导入记录", "",
@@ -455,7 +456,7 @@ def from_pdf(data, title, alt):
         got = pdf.convert(data, title)
         if got.cover_inside and alt is not None:  # PDF 首页的大图就是网站配图
             got.body = f"![{re.sub(r'[^\w，。、；：？！“”（） .,-]', '', alt)}](./images/card.jpg)\n\n{got.body}"
-        chars, diffs = compare_pdf(data, got.removed, build.render(got.body))
+        chars, diffs = compare_pdf(data, got.removed, build.render(got.body), got.moved)
     except pdf.PdfError as e:
         raise Stop(f"[读取 PDF] 失败：{e}") from None
     except SystemExit as e:
@@ -502,14 +503,14 @@ def fetch(link, version=None, name=None, articles=REPO / "articles", site=SITE, 
         raise Stop("[取文章信息] 失败：缺少标题或摘要")
 
     picture = entry.get("illustration") or {}
-    art, removed = picture.get("url"), []
+    art, removed, moved = picture.get("url"), [], []
     if chosen.get("format") == "pdf":
         if chosen.get("pdfUrl") != f"/api/writings/{slug}/pdf":
             raise Stop("[取 PDF] 失败：PDF 地址不是预期的形式")
         data = get("取 PDF", site + chosen["pdfUrl"], progress)
         got = from_pdf(data, title, (picture.get("alt") or "") if art else None)
-        body, notes, removed = got.body, got.notes, got.removed
-        files |= {"article.pdf": data, "removed.json": json.dumps(removed, ensure_ascii=False).encode(), **got.images}
+        body, notes, removed, moved = got.body, got.notes, got.removed, got.moved
+        files |= {"article.pdf": data, "removed.json": json.dumps(removed, ensure_ascii=False).encode(), **({"moved.json": json.dumps(moved).encode()} if moved else {}), **got.images}
     else:
         body, notes = from_html(chosen)
 
@@ -555,7 +556,9 @@ def check(root):
         raise Stop("[逐字比对] draft.html 比 article.md 旧，请先运行 build.py")
     source = json.loads(saved[-1].read_text("utf-8")).get("html")
     if not source and (root / "source/removed.json").is_file():
-        chars, diffs = compare_pdf((root / "source/article.pdf").read_bytes(), json.loads((root / "source/removed.json").read_text("utf-8")), draft.read_text("utf-8"))
+        moved = root / "source/moved.json"
+        chars, diffs = compare_pdf((root / "source/article.pdf").read_bytes(), json.loads((root / "source/removed.json").read_text("utf-8")), draft.read_text("utf-8"),
+                                   json.loads(moved.read_text("utf-8")) if moved.is_file() else [])
         if diffs:
             raise Stop(f"[逐字比对] 有 {len(diffs)} 处差异，请逐处确认\n" + "\n".join(diffs))
         return print(f"[逐字比对] 通过：{chars} 字")

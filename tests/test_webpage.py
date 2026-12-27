@@ -64,6 +64,7 @@ for name, html, css, want in (
     ("只在小屏隐藏的仍算看得见", "<p class=x>看得见</p>", "@media(max-width:9px){.x{display:none}}", "看得见"),
     ("后面的样式覆盖前面的", "<p class=x>看得见</p>", ".x{display:none}p.x{display:block}", "看得见"),
     ("脚本和样式不算文字", "<script>var a='<p>假的</p>'</script><noscript>假的</noscript><p>真的</p>", "", "真的"),
+    ("注释编号", "<p>正文<sup><a href='#n1'>[1]</a></sup>，10<sup>3</sup>米</p>", "", "正文^[1]^，10^3^米"),
     ("转义字符", "<p>A &amp; B &lt;c&gt;&nbsp;D</p>", "", "A & B <c> D"),
 ):
     got, p = body(html, css)

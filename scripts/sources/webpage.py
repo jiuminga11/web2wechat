@@ -469,6 +469,9 @@ class Converter:
             else:
                 self.flush()
             return
+        if tag == "sup" and re.fullmatch(r"\[?\d{1,3}\]?", content(node)):
+            self.runs.append((f"^{content(node)}^", False, False, ""))
+            return
         if tag == "img":
             return self.picture(node.attrs.get("src", ""), node.attrs.get("alt", ""))
         if tag == "table":

@@ -32,6 +32,11 @@ LINK = f"color:{GREEN};"
 SUP = "font-size:12px;color:#5f7076;"
 REFS = "margin:36px 0 0;padding-top:12px;border-top:1px solid #cfe0dc;font-size:13px;line-height:1.7;color:#5f7076;"
 REF = "margin:0 0 6px;word-break:break-all;"
+MARK = f"font-size:11px;line-height:0;vertical-align:super;color:{GREEN};"  # 正文里的注释编号
+NOTES = "margin:36px 0 0;padding-top:14px;border-top:1px solid #cfe0dc;font-size:13px;line-height:1.7;color:#5f7076;"
+NOTEHEAD = "margin:0 0 6px;font-weight:bold;"
+NOTE = "margin:0 0 8px;overflow-wrap:anywhere;"
+NOTEURL = "word-break:break-all;color:#7a878b;"
 MATH = "font-family:'Times New Roman',Georgia,serif;white-space:nowrap;"
 MATHGAP = "　 "  # 并排公式之间的空隙
 VAR = "font-style:italic;"
@@ -117,6 +122,7 @@ def inline(text, strong=GREEN):
     text = html.escape(re.sub(r"\\\((.+?)\\\)", keep, text), quote=False)
     text = re.sub(r"\*\*(.+?)\*\*", rf'<strong style="color:{strong};">\1</strong>', text)
     text = re.sub(r"(?<!\*)\*([^*\s](?:[^*]*[^*\s])?)\*(?!\*)", r"<em>\1</em>", text)
+    text = re.sub(r"\^(\[?\d{1,3}(?:[,，–-]\d{1,3})*\]?)\^", rf'<sup style="{MARK}">\1</sup>', text)
     return re.sub("\ue000(\\d+)\ue001", lambda m: formulas[int(m[1])], text)
 
 
@@ -172,8 +178,17 @@ def links(rendered):
     return f'{rendered}\n<section style="{REFS}"><p style="{REF}">文中链接</p>{items}</section>'
 
 
+def endnotes(notes):
+    """文末的注释。里面的链接直接写出网址，不和“文中链接”混着编号。"""
+    if not notes:
+        return ""
+    url = lambda m: f'{m[1]}<span style="{NOTEURL}"> {m[2]} </span>'
+    items = "".join(f'<p style="{NOTE}">{html.escape(n)} ' + re.sub(r'\[([^\[\]]+)\]\((https?://[^\s()<>"]+)\)', url, inline(t)) + "</p>" for n, t in notes)
+    return f'\n<section style="{NOTES}"><p style="{NOTEHEAD}">注释</p>{items}</section>'
+
+
 def render(body):
-    out = []
+    out, notes = [], []
     for block in re.split(r"\n\s*\n", body.strip()):
         block = block.strip()
         if not block:
@@ -182,6 +197,8 @@ def render(body):
         if m := re.fullmatch(r'!\[(.*?)\]\((\S*?)(?: "(\d+)")?\)', block):
             width = f"width:{m[3]}px;max-width:100%;margin:0 auto" if m[3] else "width:100%"  # 小图和二维码不拉满
             out.append(f'<!--image--><p style="margin:0 0 20px;"><img src="{Path(m[2]).name}" alt="{html.escape(m[1])}" style="display:block;{width};"></p><!--/image-->')
+        elif m := re.fullmatch(r"\[\^([^\]]+)\]: (.+)", block):
+            notes.append((m[1], m[2]))
         elif m := re.fullmatch(r"(#{2,4}) (.+)", block):
             out.append(f'<p style="{H[len(m[1])]}">{inline(m[2])}</p>')
         elif block.startswith(">"):
@@ -215,7 +232,8 @@ def render(body):
     rendered = "\n".join(out)
     if m := re.search(r"!\[.*?\]\(.*?\)", rendered):
         raise SystemExit(f"图片要单独成段: {m[0][:60]}")
-    return f'<section style="{ROOT}">' + links(rendered) + "</section>"
+    main, sep, refs = links(rendered).partition(f'\n<section style="{REFS}">')
+    return f'<section style="{ROOT}">' + main + endnotes(notes) + sep + refs + "</section>"
 
 
 def make_image(root, ref):

@@ -50,18 +50,24 @@ class Line:
     @property
     def style(self):
         """整行一致时返回 (粗体, 颜色, 字体类别)，混排时取第一个字的。"""
-        r = next((r for r in self.runs if r.text.strip()), self.runs[0])
+        r = next((r for r in self.runs if r.text.strip() and not r.sup), self.runs[0])
         return r.bold, r.color, "sans" if "sans" in r.font.lower() else "serif"
 
     @property
     def bold(self):
-        return all(r.bold for r in self.runs if r.text.strip())
+        return all(r.bold for r in self.runs if r.text.strip() and not r.sup)
+
+    @property
+    def words(self):
+        """不含注释编号的文字。"""
+        return "".join(r.text for r in self.runs if not r.sup)
 
 
 @dataclass
 class Result:
     body: str = ""
     removed: list = field(default_factory=list)  # [(页码, 文字, 这些文字是该页第几次绘制)]
+    moved: list = field(default_factory=list)  # 移到文末的脚注 [(页码, 这些文字是该页第几次绘制)]
     notes: list = field(default_factory=list)
     images: dict = field(default_factory=dict)  # 文件名 -> 内容
     cover_inside: bool = False
@@ -87,6 +93,8 @@ def to_lines(runs, page):
     for l in lines:
         l.runs.sort(key=lambda r: r.x)
         l.y = max(l.runs, key=lambda r: (r.size, len(r.text))).y
+        for r in l.runs:
+            r.sup = bool(re.fullmatch(r"\s*\d{1,3}(?:[,，–-]\d{1,3})*\s*", r.text)) and r.size < l.size * 0.8 and r.y > l.y + l.size * 0.12
     return [l for l in lines if l.text.strip()]
 
 
@@ -112,7 +120,7 @@ def inline(lines, spaced, emphasis=True):
         first = True
         for r in l.runs:
             text = re.sub(r"[ \t]+", " ", r.text)
-            key = (emphasis and r.bold, r.url)
+            key = (emphasis and r.bold and not r.sup, r.url, r.sup)
             if first and parts:
                 joined = join(parts[-1][0], text.lstrip(" "), spaced)
                 text = joined[len(parts[-1][0]) :]
@@ -122,8 +130,10 @@ def inline(lines, spaced, emphasis=True):
             else:
                 parts.append([text, key])
     out = ""
-    for text, (bold, url) in parts:
+    for text, (bold, url, sup) in parts:
         lead, core, tail = re.fullmatch(r"([ ]*)(.*?)([ ]*)", text, re.S).groups()
+        if core and sup:
+            core, url = f"^{core}^", ""
         if core and bold:
             core = f"**{core}**"
         if core and url:
@@ -136,19 +146,49 @@ def drop(removed, lines, order):
     removed += [(l.page + 1, l.text.strip(), [order[id(r)] for r in l.runs]) for l in lines]
 
 
+def footnotes(pages, by_page, body):
+    """找出每页底部的脚注：以抬高的小编号开头、比正文小的几行。返回 [[脚注的各行], …]，并从正文里拿走。"""
+    out = []
+    for i, ls in enumerate(by_page):
+        got = []
+        for l in sorted(ls, key=lambda l: -l.y):
+            starts = next(r for r in l.runs if r.text.strip()).sup
+            if got:
+                last = got[-1][-1]
+                if abs(l.size - last.size) > 0.6 or (last.y - l.y) / l.size >= BREAK * (1.4 if starts else 1):
+                    break
+                got.append([l]) if starts else got[-1].append(l)
+            elif starts and l.size < body * 0.92 and l.y < pages[i].height * 0.6:
+                got.append([l])
+        by_page[i] = [l for l in ls if not any(l is x for n in got for x in n)]
+        out += got
+    return out
+
+
 def furniture(pages, by_page, body, removed, order):
     """去掉页眉页脚：靠近纸边、比正文小、在多数页的同一高度重复出现，而且外侧没有正文。"""
     def edge(l):
         h = pages[l.page].height
         return (l.y < h * 0.12 or l.y > h * 0.88) and all(r.size < body * 0.92 for r in l.runs)
 
+    def alike(l):
+        """别的页同一高度有没有相近的文字：数字不算，开头或结尾至少四个字相同，或整行相同。"""
+        me = re.sub(r"\d+", "#", norm(l.text))
+        for other in edges:
+            if other.page != l.page and abs(other.y - l.y) < 1.5:
+                it = re.sub(r"\d+", "#", norm(other.text))
+                if me == it or min(len(me), len(it)) >= 4 and (me[:4] == it[:4] or me[-4:] == it[-4:]):
+                    return True
+        return False
+
     need = max(2, len(pages) * 0.6)
+    edges = [l for ls in by_page for l in ls if edge(l)]
     bands = Counter(round(y) for ls in by_page for y in {l.y for l in ls if edge(l)})
     for i, ls in enumerate(by_page):
         gone = []
         for order_in in (sorted(ls, key=lambda l: -l.y), sorted(ls, key=lambda l: l.y)):  # 从上往下、从下往上
             for l in order_in:
-                same = sum(bands[round(l.y) + d] for d in (-1, 0, 1)) >= need
+                same = sum(bands[round(l.y) + d] for d in (-1, 0, 1)) >= need and edge(l) and alike(l)
                 number = l.y < pages[i].height * 0.12 and re.fullmatch(r"(第)?\d+(页|/\d+)?", norm(l.text))
                 if not edge(l) or not (same or number):
                     break  # 碰到正文就停，里侧再像页眉也不算
@@ -253,6 +293,8 @@ def convert(data, title):
         if seen >= half:
             body = s
             break
+    feet = footnotes(pages, by_page, body)
+    res.moved = [(l.page + 1, [order[id(r)] for r in l.runs]) for n in feet for l in n]
     furniture(pages, by_page, body, res.removed, order)
     lead, by_page[0] = opening(by_page[0], title, res.removed, notes, order)
     ink = Counter()
@@ -261,7 +303,7 @@ def convert(data, title):
             for r in l.runs:
                 ink[r.color] += len(r.text)
     hidden = set()
-    for ls in by_page:
+    for ls in [*by_page, *feet]:
         for l in ls:
             for r in l.runs:
                 if r.url and r.color == ink.most_common(1)[0][0]:  # 和正文同色，读者看不出是链接
@@ -372,6 +414,16 @@ def convert(data, title):
     if any(1.72 < r < 1.95 for r in ratios):
         notes.add("有的行距介于段内和段间之间，分段可能不准，请对照原文看一眼")
     res.body = write(merge_pages(blocks), spaced)
+    marks = []
+    for n in feet:
+        mark = re.match(r"\^([^^]+)\^\s*", text := inline(n, spaced))
+        marks.append(mark[1])
+        res.body += f"\n\n[^{mark[1]}]: {text[mark.end():]}"
+    cited = re.findall(r"\^([\d,，–-]+)\^", res.body.split("\n\n[^")[0])
+    if feet:
+        notes.add(f"页面底部的 {len(feet)} 条脚注移到了文末")
+    if len(set(marks)) < len(marks) or set(marks) != set(cited):
+        notes.add("正文里的注释编号和注释没有一一对上，请对照原文看一眼")
     res.notes = sorted(notes)
     return res
 
@@ -394,7 +446,7 @@ def merge_pages(blocks):
     for b in blocks:
         if out and b[0] == out[-1][0] == "para":
             a, c = out[-1][1][-1], b[1][0]
-            if a.page != c.page and not c.marker and a.kind == c.kind and a.style == c.style and not a.bold and not re.search(r"[。！？…：；”」）.!?:]\s*$", a.text):
+            if a.page != c.page and not c.marker and a.kind == c.kind and a.style == c.style and not a.bold and not re.search(r"[。！？…：；”」）.!?:]\s*$", a.words):
                 out[-1] = ("para", out[-1][1] + b[1], b[2])
                 continue
         out.append(b)
@@ -439,7 +491,7 @@ def write(blocks, spaced):
                 text = "#" * level(l.size / base) + " " + plain
             elif whole and not any(r.url for x in value for r in x.runs):
                 small = l.size / base < 0.95 and len(plain) < 25
-                sentence = plain[-1] in "。！!" or len(plain) > 45
+                sentence = value[-1].words.rstrip()[-1:] in ("。", "！", "!") or len(plain) > 45
                 text = f"#### {plain}" if small or not sentence and not warm(l.style[1]) else f"**{plain}**"
             else:
                 text = inline(value, spaced)
@@ -453,16 +505,17 @@ def write(blocks, spaced):
     return "\n\n".join(out)
 
 
-def source_text(data, removed):
-    """重新读一遍 PDF，按绘制顺序给出除 removed 以外的全部文字，供逐字比对。"""
+def source_text(data, removed, moved=()):
+    """重新读一遍 PDF，按绘制顺序给出除 removed 以外的全部文字，moved 里的脚注排在最后，供逐字比对。"""
     gone = {(page, n) for page, _, ns in removed for n in ns}
-    out = []
+    later = {(page, n) for page, ns in moved for n in ns}
+    out, tail = [], []
     for i, p in enumerate(pdf_layout.read(data), 1):
         for n, r in enumerate(p.runs):
             fix_text(r)
             if (i, n) not in gone:
-                out.append(r.text)
-    return "".join(out)
+                (tail if (i, n) in later else out).append(r.text)
+    return "".join(out + tail)
 
 
 def misplaced(data, removed):
