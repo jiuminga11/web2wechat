@@ -179,7 +179,7 @@ def describe(root):
         "print": "" if issue else fingerprint(root), "cover": Path(meta["cover"]).name if (root / meta["cover"]).is_file() else "",
         "status": status(root.name), "version": next((v for p, v in saved if p == root), 1), "latest": latest,
         "others": [{"folder": p.name, "version": v, "status": status(p.name)} for p, v in saved if p != root],
-        "links": body.count("](http"), "ai": "Agent" in entry.get("author", ""),
+        "links": body.partition("\n[^")[0].count("](http"), "ai": "Agent" in entry.get("author", ""),
     }
 
 
