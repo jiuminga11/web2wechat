@@ -59,10 +59,8 @@ for name, html, css, want in (
     ("表格", "<table><tr><th>甲</th><th>乙</th></tr><tr><td>1</td><td>2</td></tr></table>", "", "| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |"),
     ("合并格子的表格按行排", "<table><tr><td colspan=2>甲</td></tr><tr><td>1</td><td>2</td></tr></table>", "", "甲\n\n1　2"),
     ("链接", '<p>见<a href="https://e.com/a">网页</a>和<a href="mailto:a@e.com">a@e.com</a></p>', "", "见[网页](https://e.com/a)和a@e.com"),
-    ("按样式表分行", "<div class=r><b>甲</b><a href='https://e.com/'>乙</a></div>", ".r b{display:block}", "**甲**\n\n[乙](https://e.com/)"),
     ("按样式表隐藏", "<p class='x y'>看不见</p><div id=m><i>也看不见</i></div><p>看得见</p>", ".x{display:none}div#m > i{visibility:hidden}", "看得见"),
     ("只在小屏隐藏的仍算看得见", "<p class=x>看得见</p>", "@media(max-width:9px){.x{display:none}}", "看得见"),
-    ("后面的样式覆盖前面的", "<p class=x>看得见</p>", ".x{display:none}p.x{display:block}", "看得见"),
     ("脚本和样式不算文字", "<script>var a='<p>假的</p>'</script><noscript>假的</noscript><p>真的</p>", "", "真的"),
     ("注释编号", "<p>正文<sup><a href='#n1'>[1]</a></sup>，10<sup>3</sup>米</p>", "", "正文^[1]^，10^3^米"),
     ("转义字符", "<p>A &amp; B &lt;c&gt;&nbsp;D</p>", "", "A & B <c> D"),
@@ -70,11 +68,63 @@ for name, html, css, want in (
     got, p = body(html, css)
     check(name, got == want, f"{got!r}\n  {p if isinstance(p, str) else p.removed}")
 
+for name, source, css, expected in (
+    ("按样式表分行", "<div class=r><b>甲</b><a href='https://e.com/'>乙</a></div>", ".r b{display:block}", '<div><b style="display:block;">甲</b><a href="https://e.com/">乙</a></div>'),
+    ("后面的样式覆盖前面的", "<p class=x>看得见</p>", ".x{display:none}p.x{display:block}", '<p style="display:block;">看得见</p>'),
+    ("行内样式不套用模板", '<p style="font-size:19px;color:#513">**甲**<sup>〔1〕</sup></p>', '', '<p style="font-size:19px;color:#513;">**甲**<sup>〔1〕</sup></p>'),
+    ("变量、优先级与行内覆盖", '<p class="a" style="color:blue">甲</p>', ':root{--ink:#513}.a{color:var(--ink)!important}p.a{color:red}', '<p style="color:#513;">甲</p>'),
+    ("移除事件和远程资源，保留安全样式", '<p style="color:teal;background:url(https://example.org/a)" onclick="alert(1)">甲</p>', '', '<p style="color:teal;">甲</p>'),
+):
+    got, p = body(source, css)
+    check(name, got == w.build.STYLED + '<section>' + expected + PAD + '</section>', got[:300])
+
+sample = f'''<html><head><title>站点 · 文章</title><style>.important{{background:#fcf3ef;padding:12px}} h2{{color:#173f3b}}</style></head>
+<body><main><h1>文章</h1><article><section class="important"><h2>章节</h2>{PAD}<p>这里有注释<sup>〔1〕</sup></p></section>
+<p><img src="{data(picture())}" alt="漫画"></p><p>图注</p><p><a style="color:blue" href="https://e.com/?x=1&amp;y=2">出处</a></p></article></main>
+<aside>备选标题和发布提示</aside><script>运行脚本()</script></body></html>'''.encode()
+p = w.convert(sample)
+result = w.build.render(p.body)
+check('通用正文识别，不依赖文件名、发布单或特定 ID', p.title == '文章' and '备选标题' not in result and '运行脚本' not in result and any('备选标题' in t for _, t, _ in p.removed))
+check('保留分组、标题、引文和配图', all(x in result for x in ('background:#fcf3ef;padding:12px;', '<h2 style="color:#173f3b;">', '<sup>〔1〕</sup>', '<img src="img-1.jpg"')) and result.index('<img') < result.index('图注'))
+check('原样排版的链接保留颜色，网址只转义一次', '<span style="color:blue;">出处</span>' in result and '?x=1&amp;y=2' in result and '<a ' not in result)
+check('保留样式后逐字核对且能查出多余文字', not w.compare(sample, p.removed, result)[1] and w.compare(sample, p.removed, result.replace('图注','图注说明'))[1])
+check('可选封面不破坏排版块', w.build.render('![](./images/cover-1.jpg)\n\n'+p.body).endswith(result))
+got, _ = body('<article><p style="color:red">卡片内容</p></article>')
+check('article 外还有段落时不能丢', '卡片内容' in got and PAD in got)
+got, _ = body('<p class=x>中文内容</p>', 'html{font-size:62.5%}.x{font-size:1.6rem}')
+check('根字号换算', 'font-size:16px' in got)
+partial = w.convert(f'<meta charset=utf-8><style>p{{color:blue}}</style>{PAD}'.encode())
+check('无 body 的网页片段保留样式', 'color:blue' in partial.body)
+dark = w.convert(f'<body style="color:#eee;background:#222"><article>{PAD}</article></body>'.encode())
+check('正文继承深色背景', 'background-color:#222' in dark.body and 'color:#eee' in dark.body)
+plain = w.convert(f'<html><link rel="stylesheet" href="https://e.com/style.css"><article>{PAD}</article></html>'.encode())
+check('外部样式不可用时明确提醒', not plain.body.startswith(w.build.STYLED) and any('通用排版' in n for n in plain.notes))
+try:
+    w.build.render(p.body.replace('图注', '<script>伪造</script>'))
+except SystemExit:
+    check('手改排版块也要重新校验', True)
+else:
+    check('手改排版块也要重新校验', False)
+
 got, p = body('<button>按我</button><p hidden>藏着</p><a id=s>保存</a><header>标题</header><svg><text>图</text></svg><p>正文</p>')
 check("没放进正文的文字逐条列出", got == "正文" and [(a, b) for a, b, _ in p.removed] == [("按钮", "按我"), ("隐藏的文字", "藏着"), ("按钮", "保存"), ("与标题重复的页眉", "标题"), ("装饰", "图")], p.removed)
 got, p = body(f'<img src="{data(picture())}" alt="大图"><img src="{data(SVG, "image/svg+xml")}" alt="码"><img src="{data(picture((9, 9)))}"><img src="https://e.com/a.jpg"><p>正文</p>')
 check("图片取出来，二维码按小图显示", got == '![大图](./images/img-1.jpg)\n\n![码](./images/img-2.jpg "240")\n\n正文' and set(p.files) == {"img-1.jpg", "img-2.png"} and p.cover == "./images/img-1.jpg", got)
 check("没放进来的图片有提醒", any("e.com/a.jpg" in n for n in p.notes) and any("图标" in n for n in p.notes), p.notes)
+square = data(picture((550,550)))
+banner = data(picture((940,400)))
+portrait = data(picture((500,800)))
+imgs = f'<p><img src="{portrait}"></p><p><img src="{banner}"></p>'
+_, choices = body(imgs)
+check('横版优先且不改变正文顺序', choices.cover=='./images/img-2.jpg' and choices.body.index('img-1.jpg')<choices.body.index('img-2.jpg'))
+_, choices = body(f'<meta property="og:image" content="{square}">'+imgs)
+check('内嵌 og:image 比普通横图优先', choices.cover=='./images/option-1.jpg' and 'option-' not in choices.body)
+_, choices = body(f'<img alt="方形封面" src="{square}"><img class="cover" src="{banner}"><aside hidden><a href="{banner}" download="cover.jpg">封面</a></aside>')
+check('明确封面按比例优选并去重', len(choices.covers)==2 and choices.cover=='./images/img-2.jpg')
+_, choices = body(f'<img alt="二维码" src="{square}"><img alt="海报" src="{banner}"><img src="{portrait}">')
+check('标明二维码和海报的图不作封面，回退正文图', len(choices.covers)==1 and choices.cover=='./images/img-3.jpg')
+_, choices = body('<meta property="og:image" content="https://example.org/cover.jpg"><img class="cover" src="data:image/jpeg;base64,Zm9v">')
+check('不请求远程封面或使用损坏图片', not choices.covers and not choices.cover)
 img = Image.open(io.BytesIO(p.files["img-2.png"]))
 check("二维码的方块画对了位置", img.size == (740, 740) and [img.getpixel(xy)[0] for xy in ((73, 73), (74, 74), (369, 369), (370, 370))] == [255, 0, 0, 255])
 check("复杂的矢量图不乱画", all(w.draw_svg(SVG.replace(b"M1,1H5V5H1z", d)) is None for d in (b"M1,1C2,2 3,3 4,4z", b"M1,1L5,5L1,5z")) and w.draw_svg(SVG.replace(b"<path", b'<path transform="scale(2)"')) is None)

@@ -133,8 +133,8 @@ def ask(method, path, body=None, headers=None):
     return r, text
 
 
-def login(pw=PASSWORD):
-    r, _ = ask("POST", "/login", urllib.parse.urlencode({"user": "tester", "password": pw}))
+def login(pw=PASSWORD, user='tester'):
+    r, _ = ask("POST", "/login", urllib.parse.urlencode({"user": user, "password": pw}))
     return r.status, (r.getheader("Set-Cookie") or "").split(";")[0]
 
 
@@ -170,6 +170,7 @@ check("没登录看不到文章", "已抓取" not in ask("GET", "/")[1] and ask(
 check("没登录不能操作", api("/api/fetch", {"link": link})[0] == 403 and not list(w.ARTICLES.iterdir()))
 check("密码不对进不去", login("wrong")[0] == 401)
 code, COOKIE = login()
+admin = web.accounts.resolve(COOKIE.partition('=')[2])
 check("登录", code == 303 and "已抓取" in ask("GET", "/", headers={"Cookie": COOKIE})[1])
 check("别的网站发来的请求被拒", api("/api/fetch", {"link": link}, **{"Sec-Fetch-Site": "cross-site"})[0] == 403 and api("/api/fetch", {"link": link}, **{"X-Requested-With": "x"})[0] == 403)
 check("密码文件只有本人可读", all(p.stat().st_mode & 0o077 == 0 for p in w.CONF.iterdir()))
@@ -239,13 +240,13 @@ check("改标题摘要、换封面", code == 200 and r["article"]["title"] == "�
 check("网站原图保留", (root / "source/card.webp").is_file())
 check("正文没有变", w.read_meta(root)[1].count("第二版") == 1 and info(F)["title"] == "新标题 </script>")
 def body_of(folder):
-    return w.read_meta(w.article(folder))[1]
+    return w.read_meta(w.article(admin, folder))[1]
 
 
 text_before = body_of(F)
 code, r = api("/api/save", {**fields, "top": True})
 check("封面图可以放到正文开头", code == 200 and r["article"]["top"] and body_of(F).startswith("\n![](./images/cover-1.jpg)\n\n") and not r["article"]["check"]["errors"], body_of(F)[:200])
-check("预览开头就是这张图", re.search(r"</p>\s*<section[^>]*><p[^>]*><img src=\"cover-1.jpg\"", ask("GET", f"/view/{F}/", headers={"Cookie": COOKIE})[1]))
+check("预览开头就是这张图", re.search(r'<main id="copy-body">\s*<section[^>]*><p[^>]*><img src="cover-1.jpg"', ask("GET", f"/view/{F}/", headers={"Cookie": COOKIE})[1]))
 check("再保存一次不会放两张", api("/api/save", {**fields, "top": True})[0] == 200 and body_of(F).count("![") == 1)
 code, r = api("/api/save", {**fields, "cover": base64.b64encode(picture("blue", "JPEG")).decode(), "top": True})
 check("换封面时开头这张跟着换", body_of(F).startswith("\n![](./images/cover-2.jpg)\n\n") and body_of(F).count("![") == 1, body_of(F)[:200])
@@ -253,6 +254,10 @@ code, r = api("/api/save", {**fields, "top": False})
 check("取消后恢复原样", not r["article"]["top"] and body_of(F) == text_before, body_of(F)[:200])
 api("/api/save", {**fields, "top": True})
 check("超长摘要不保存", api("/api/save", {**fields, "digest": "长" * 121})[0] == 400 and info(F)["digest"] == "新摘要")
+code, r = api("/api/save", {**fields, "author": "胡祥恩与他的 AI 智能体"})
+check("混排署名折合 11 字，拒绝保存且不截断", code == 400 and "作者有 11 字，最多 8 字" in r["error"] and info(F)["author"] == fields["author"])
+code, r = api("/api/save", {**fields, "author": "胡祥恩与AI智能体"})
+check("混排署名恰好 8 字可以保存", code == 200 and r["article"]["author"] == "胡祥恩与AI智能体" and not r["article"]["problem"])
 check("换行不会混进字段", api("/api/save", {**fields, "title": "甲\ncover: ./x"})[1]["article"]["title"] == "甲 cover: ./x" and info(F)["cover"] == "cover-2.jpg")
 check("不是图片的封面被拒", api("/api/save", {**fields, "cover": base64.b64encode(b"<svg>").decode()})[0] == 400)
 code, r = api("/api/fetch", {"link": essay(3, "很长的标题" * 7, version2Date=None)})
@@ -264,6 +269,8 @@ code, r = api("/api/save", {**fields, "folder": long["folder"]})
 check("改短后恢复正常", code == 200 and not r["article"]["problem"], r)
 code, r = api("/api/fetch", {"link": essay(4, illustration=None, version2Date=None)})
 bare = info(r["folder"])
+code, no_preview = api('/api/verify-theme', {'folder':bare['folder'], 'mode':'template', 'theme':'hu'})
+check('还没生成预览时选模板会说明原因', code==400 and '封面' in no_preview['error'])
 code, r = api("/api/save", {**fields, "folder": bare["folder"], "cover": base64.b64encode(picture("red", "JPEG")).decode()})
 check("没有配图时提示选封面，选后正常", "选一张封面" in bare["problem"] and code == 200 and not r["article"]["problem"], (bare, r))
 
@@ -279,8 +286,51 @@ def webpage(author="", text="第一段文字"):
             f'<video src="{uri(b"0000ftypisom", "video/mp4")}" poster="{uri(picture("navy", "JPEG"), "image/jpeg")}"></video><p>结尾<script>alert(1)</script></p></body></html>').encode()
 
 
+def with_cover(text):
+    jpeg = base64.b64encode(picture('purple', 'JPEG', (940, 400))).decode()
+    asset = f'<aside hidden><a download="横版封面.jpg" href="data:image/jpeg;base64,{jpeg}">封面</a></aside>'
+    return webpage(text=text).replace(b'</body>', asset.encode()+b'</body>')
+
+
 check("没登录不能上传", upload(webpage(), Cookie="")[0] == 403)
 check("别的网站不能代为上传", upload(webpage(), **{"Sec-Fetch-Site": "cross-site"})[0] == 403)
+styled = ('<html><head><style>.lead{font-size:21px;color:#173f3b}</style></head><body><h1>标题</h1>'
+          '<article><p class="lead">这里是正文里的长句子，用来核对保存后的实际样式。<sup>〔1〕</sup></p></article>'
+          '<aside>这不是正文</aside></body></html>').encode()
+code, r = upload(styled)
+fmt = r['folder']
+view = lambda: ask('GET', f'/view/{fmt}/', headers={'Cookie': COOKIE})[1]
+check('没有封面仍然预览原排版，暂时不能存草稿', code == 200 and '封面' in info(fmt)['problem'] and 'font-size:21px;color:#173f3b' in view() and '这不是正文' not in view())
+code, r = api('/api/save', {'folder':fmt, 'title':'新标题', 'author':'作者', 'digest':'摘要', 'cover':base64.b64encode(picture('navy', 'JPEG')).decode(), 'top':True})
+check('换封面再排版，保留原样式、上标和独立正文', code == 200 and not r['article']['problem'] and not r['article']['check']['errors'] and 'font-size:21px;color:#173f3b' in view() and '<sup>〔1〕</sup>' in view() and view().count('<img ') == 1)
+check('同个文件重复上传仍打开已编辑版本', upload(styled)[1] == {'folder':fmt} and info(fmt)['title'] == '新标题')
+special = ('<article style="color:#222"><p>正文里的模板标记应当保留为普通文字，不能再次替换。@@BODY@@</p>'
+           f'<p><img src="data:image/jpeg;base64,{base64.b64encode(picture("navy", "JPEG")).decode()}" alt="@@CLEAN@@"></p></article>').encode()
+code, r = upload(special)
+sample_root = w.article(admin, r['folder'])
+preview = (sample_root/'preview/index.html').read_text('utf-8')
+check('图片说明和文章里的预览模板标记不会重复展开', 'alt="@@CLEAN@@"' in preview and preview.count('@@BODY@@</p>') == 2 and preview.count('<img ') == 1)
+sample_draft = sample_root/'draft.html'
+sample_draft.write_text(sample_draft.read_text('utf-8').replace('color:#222;', 'color:#123;'), 'utf-8')
+check('文字相同但排版变了也会拦住', any('排版不一致' in e for e in info(sample_root.name)['check']['errors']))
+code, r = upload(with_cover('选图测试'))
+pick = r['folder']
+meta = info(pick)
+check('自动采用明确横版封面，正文图可切换', meta['cover'] == 'option-1.jpg' and [c['name'] for c in meta['covers']] == ['option-1.jpg','img-1.jpg'], meta['covers'])
+form = dict(folder=pick, title='选图', author='测试', digest='摘要', top=False)
+original = body_of(pick)
+for wrong in ('../cover.jpg', 'option-99.jpg', 'cover-1.jpg', ['img-1.jpg']):
+    check('只能选本篇已有候选', api('/api/save', {**form, 'cover_choice':wrong})[0] == 400 and info(pick)['cover'] == 'option-1.jpg')
+code, r = api('/api/save', {**form, 'cover_choice':'img-1.jpg'})
+check('切换封面不改正文，重新打开仍保留', code == 200 and info(pick)['cover']=='img-1.jpg' and body_of(pick)==original and not r['article']['problem'])
+code, r = api('/api/save', {**form, 'cover_choice':'option-1.jpg', 'cover':base64.b64encode(picture('green','JPEG')).decode()})
+check('手动上传优先且可重新选回', code==200 and r['article']['cover']=='cover-1.jpg' and r['article']['covers'][-1]['name']=='cover-1.jpg')
+check('重新上传相同文件不会覆盖手动封面', upload(with_cover('选图测试'))[1]['folder']==pick and info(pick)['cover']=='cover-1.jpg')
+code, r = api('/api/save', {**form, 'cover_choice':'option-1.jpg', 'top':True})
+check('明确勾选文首图时才放入正文', code==200 and body_of(pick).startswith('\n![](./images/option-1.jpg)\n\n') and not r['article']['check']['errors'])
+code, r = api('/api/save', {**form, 'cover_choice':'cover-1.jpg'})
+check('取消文首图并选回手动封面', code==200 and body_of(pick)==original and info(pick)['cover']=='cover-1.jpg')
+check('链接文章不能跨来源选图', api('/api/save', {**fields, 'cover_choice':'img-1.jpg'})[0]==400)
 code, r = upload(webpage())
 U = r.get("folder")
 page = info(U)
@@ -528,6 +578,113 @@ w.BUSY.acquire()
 check("一次只处理一篇", api("/api/check", {})[0] == 409)
 w.BUSY.release()
 check("检查公众号连接", api("/api/check", {})[1]["ok"])
+
+# 受邀用户：仅对本机的模拟站点和隔离目录操作，不输出任何账号凭据。
+def page_data(cookie, path='/'):
+    r, text = ask('GET', path, headers={'Cookie':cookie})
+    return json.loads(re.search(r'id="data">(.*?)</script>', text, re.S)[1])
+
+
+def manage(action, **kwargs):
+    return api('/api/users', {'action':action, **kwargs})
+
+
+def multiuser():
+    pw1, pw2, fresh_pw = (secrets.token_urlsafe(24) for _ in range(3))
+    admin_file = w.CONF / 'auth.json'
+    owner_record = admin_file.read_bytes()
+    check('原账号仍为唯一管理员', page_data(COOKIE)['me']['admin'] and manage('list') == (200, {'users':[]}))
+    routes = set(w.API) | {'/api/upload','/api/upload-part','/api/users','/api/password'}
+    check('接口都有明确的授权范围', routes == w.COMMON | w.ADMIN_ONLY | w.MEMBER_ONLY and not w.COMMON & (w.ADMIN_ONLY | w.MEMBER_ONLY))
+    check('未登录和跨站不能操作用户', api('/api/users', {'action':'list'}, Cookie='')[0]==403 and api('/api/users', {'action':'list'}, **{'Sec-Fetch-Site':'cross-site'})[0]==403)
+    check('保留管理员用户名，忽略大小写', manage('create', name='TESTER', password=pw1)[0]==400)
+    check('不接受路径名或短密码', manage('create',name='../abc',password=pw1)[0]==400 and manage('create',name='editor',password='')[0]==400)
+    code, a = manage('create',name='成员甲', password=pw1, admin=True, role='admin')
+    uid = a['users'][0]['id']
+    check('新建成员不返回密码和验证信息', code==200 and set(a['users'][0])=={'id','name','enabled'} and len(uid)==32)
+    check('不允许成员重名', manage('create', name='成员甲',password=pw2)[0]==400)
+    check('第二位成员可独立创建', manage('create',name='成员乙',password=pw2)[0]==200)
+    store = w.CONF/'users.json'
+    check('只保存成员密码哈希且本人可读', store.stat().st_mode & 0o777 == 0o600 and all(password not in store.read_text() for password in (pw1,pw2)))
+    reloaded = w.Accounts(w.CONF, w.ARTICLES, web.accounts.admin)
+    check('重载后成员身份不变、旧会话失效', reloaded.resolve(reloaded.login('成员甲', pw1, 10)).uid==uid and not reloaded.resolve(COOKIE.partition('=')[2]))
+    broken = TMP/'bad-settings'
+    broken.mkdir(mode=0o700)
+    badfile = broken/'users.json'
+    badfile.write_text('invalid')
+    badfile.chmod(0o600)
+    invalid = w.Accounts(broken,w.ARTICLES,web.accounts.admin)
+    try:
+        invalid.manage(admin, {'action':'create', 'name':'新成员', 'password':pw1})
+        check('配置损坏时拒绝写入',False)
+    except w.Invalid:
+        check('配置损坏时不覆盖，原管理员仍可登录', badfile.read_text()=='invalid' and not invalid.login('成员甲',pw1,10) and invalid.login('tester',PASSWORD,10))
+    check('成员接口不能停用或重置管理员', manage('disable',id='admin')[0]==400 and manage('reset',id='admin',password=pw1)[0]==400 and owner_record==admin_file.read_bytes())
+    code, one = login(pw1, '成员甲')
+    code2, two = login(pw2, '成员乙')
+    check('两位成员可登录且没有管理员权限', code==code2==303 and not page_data(one)['me']['admin'] and not page_data(two)['me']['admin'])
+    check('新用户看不到旧文章和后台进度', page_data(one)['list']==page_data(two)['list']==[] and 'folder' not in ask('GET','/api/job',headers={'Cookie':one})[1])
+    check('拒绝篡改或旧格式的会话', api('/api/save',{}, Cookie=one+'x')[0]==403 and api('/api/save',{}, Cookie='w2w=invalid')[0]==403)
+    check('切换账号后旧网页不能写入', api('/api/save', fields, Cookie=COOKIE, **{'X-Workspace':uid})[0]==403)
+    check('成员无权调用公众号或用户管理', all(api(p,{'action':'create','folder':F,'confirm':True,'role':'admin'},Cookie=one)[0]==403 for p in ('/api/users','/api/send','/api/check','/api/other')))
+    check('成员大文件不能绕过分段入口', raw_post('/api/upload', b'', SEG+1, 'half',Cookie=one)[0]==413)
+    check('跨站修改密码被拦截',api('/api/password',{'old':pw1,'password':fresh_pw}, Cookie=one, **{'Sec-Fetch-Site':'cross-site'})[0]==403)
+    check('禁用公开注册', ask('POST','/register',b'')[0].status != 200)
+    for path in (f'/a/{U}', f'/view/{U}/', f'/view/{U}/img-1.jpg', f'/file/{U}/video-1.mp4'):
+        check('成员不可读取管理员的文章、图片或视频', ask('GET', path,headers={'Cookie':one})[0].status==404)
+    check('成员无法保存、预览或隐藏他人的文章', all(api(path,fields,Cookie=one)[0]==400 for path in ('/api/save','/api/verify-theme','/api/hide')))
+    original = info(U)
+    for member in (one,two):
+        check('同一文件分别上传到自己的工作区', upload(webpage(),Cookie=member)==(200,{'folder':U}))
+        data = page_data(member, '/a/'+U)['article']
+        check('同名文章不暴露管理员导入状态', 'status' not in data and 'status' not in page_data(member)['list'][0] and data['mode']=='smart' and data['theme']=='hu')
+    changed = {**mine, 'title':'只有甲能看到', 'mode':'template','theme':'tech','make_default':True}
+    check('模板参数严格校验', api('/api/save',{**changed,'theme':'../../x'},Cookie=one)[0]==400 and api('/api/verify-theme',{**changed,'mode':'bad'},Cookie=one)[0]==400)
+    for theme in ('hu','academic','minimal','essay','tech','warm'):
+        code, result = api('/api/verify-theme',{**changed,'theme':theme},Cookie=one)
+        check('换模板即时核对，不修改已保存正文：'+theme,code==200 and not result['check']['errors'] and page_data(one,'/a/'+U)['article']['theme']=='hu')
+    code, result = api('/api/save',changed,Cookie=one)
+    check('指定模板保存生效且可设为个人默认',code==200 and result['default_theme']=='tech' and result['article']['theme']=='tech' and not result['article']['check']['errors'])
+    check('甲改标题和偏好不影响乙或管理员',page_data(two,'/a/'+U)['article']['title']!='只有甲能看到' and page_data(two)['default_theme']=='hu' and info(U)==original)
+    check('成员的链接不允许破坏元数据分隔符',api('/api/save',{**changed,'source_url':'https://example.com/a---'},Cookie=one)[0]==400)
+    check('成员不能用有效指纹调用微信', api('/api/send',{'folder':U,'print':result['article']['print'],'confirm':True,'again':True},Cookie=one)[0]==403)
+    check('仅更改模板的临时预览不能改已保存结果', 'background:#fffaf3' in ask('GET',f'/view/{U}/?mode=template&theme=warm', headers={'Cookie':one})[1] and 'background:#fffaf3' not in ask('GET',f'/view/{U}/', headers={'Cookie':one})[1])
+    check('移出互不影响',api('/api/hide',{'folder':U,'hidden':True},Cookie=one)[0]==200 and page_data(one)['list'][0]['hidden'] and not page_data(two)['list'][0]['hidden'] and not shown()[U])
+    _, new = upload(webpage(text='甲的另一篇文章'),Cookie=one)
+    check('新稿采用自己的默认模板，管理员不能读取',page_data(one,'/a/'+new['folder'])['article']['theme']=='tech' and ask('GET','/a/'+new['folder'],headers={'Cookie':COOKIE})[0].status==404)
+    check('乙不可读取甲的文章',ask('GET','/a/'+new['folder'],headers={'Cookie':two})[0].status==404)
+    hold.clear()
+    resp, job_text = ask('POST','/api/fetch',json.dumps({'link':link5}),{'Cookie':one,'X-Requested-With':'web2wechat'})
+    try:
+        check('自己的任务有进度，他人看不到',resp.status==200 and page_data(one)['job']==json.loads(job_text)['job'] and not page_data(two)['job'] and 'folder' not in ask('GET','/api/job',headers={'Cookie':two})[1])
+    finally:
+        hold.set()
+    check('后台抓取仍写入发起人的目录',until(lambda:not w.BUSY.locked()) and page_data(one,'/a/'+root5.name)['article']['theme']=='tech' and ask('GET','/a/'+root5.name,headers={'Cookie':two})[0].status==404)
+    test_id = fresh()
+    raw = webpage(text='成员上传断点')
+    check('不同账号不能接续同一分段编号',part(test_id, raw[:32],0,len(raw),Cookie=one)[0]==200 and restart(part(test_id,raw[32:],32,len(raw),Cookie=two)))
+    check('原账号仍能续传',part(test_id,raw[32:],32,len(raw),Cookie=one)[0]==200)
+    check('退出使旧登录立即失效',ask('GET','/logout',headers={'Cookie':two})[0].status==303 and api('/api/save',mine,Cookie=two)[0]==403)
+    check('停用后旧会话和新登录都被拒',manage('disable',id=uid)[0]==200 and api('/api/save',changed,Cookie=one)[0]==403 and login(pw1,'成员甲')[0]==401)
+    check('重新启用不会复活旧会话',manage('enable',id=uid)[0]==200 and api('/api/save',changed,Cookie=one)[0]==403)
+    _, renewed = login(pw1,'成员甲')
+    check('启用后原工作区保留',page_data(renewed)['default_theme']=='tech')
+    check('非本人不能凭用户名修改密码',api('/api/password',{'old':pw2,'password':fresh_pw,'id':uid},Cookie=COOKIE)[0]==403)
+    check('重置密码后旧会话和旧密码都无效',manage('reset',id=uid,password=fresh_pw)[0]==200 and api('/api/save',changed,Cookie=renewed)[0]==403 and login(pw1,'成员甲')[0]==401)
+    _, updated = login(fresh_pw,'成员甲')
+    check('修改密码需要原密码',api('/api/password',{'old':pw1,'password':pw2},Cookie=updated)[0]==400)
+    check('成员自己改密码后需要重新登录',api('/api/password',{'old':fresh_pw,'password':pw2},Cookie=updated)==(200,{'ok':True}) and api('/api/save',changed,Cookie=updated)[0]==403 and login(pw2,'成员甲')[0]==303)
+    check('普通账号管理不触及真实账号或微信接口',not calls and admin_file.read_bytes()==owner_record)
+    check('不记录用户、密码和登录态',all(x not in logged() for x in (pw1,pw2,fresh_pw,one,two,'成员甲','成员乙')))
+    w.FAILS.clear()
+    for _ in range(9):
+        login(pw1)
+    check('同一来源下成员登录成功不清零其他失败次数', login(pw2, '成员甲')[0]==303 and login(pw1)[0]==401 and login()[0]==429)
+    w.FAILS.clear()
+
+
+calls.clear()
+multiuser()
 for _ in range(10):
     login("wrong")
 check("多次输错后暂停登录", login()[0] == 429)
@@ -543,7 +700,7 @@ if len(sys.argv) == 4:
     pic.write_bytes(picture("orange", "PNG", (3000, 2000)))
     before = len(drafts)
     html_file = TMP / "上传.html"
-    html_file.write_bytes(webpage(text="浏览器里上传的网页"))
+    html_file.write_bytes(with_cover("浏览器里上传的网页"))
     r = subprocess.run(["node", str(REPO / "tests/check_web.cjs"), *sys.argv[1:3], f"http://127.0.0.1:{PORT}", link, str(pic), sys.argv[3], str(html_file)], input=PASSWORD, text=True, capture_output=True)
     print(r.stdout + r.stderr)
     check("浏览器完整流程", r.returncode == 0 and len(drafts) == before + 1 and list(drafts.values())[-1]["digest"] == "在网页里改过的摘要")

@@ -116,7 +116,7 @@ def case(name, faults, args, code, expect, h=None, called=None, not_called=None,
     return h
 
 
-def article(body, cover="./images/card.jpg", names=("card", "a", "b")):
+def article(body, cover="./images/card.jpg", names=("card", "a", "b"), author="测试"):
     """临时文章：封面 card、正文图片 a 和 b 是三张不同的图。"""
     from PIL import Image
 
@@ -124,7 +124,7 @@ def article(body, cover="./images/card.jpg", names=("card", "a", "b")):
     (root / "source").mkdir()
     for i, n in enumerate(names):
         Image.new("RGB", (40, 30), (80 * i, 90, 200)).save(root / "source" / f"{n}.png")
-    (root / "article.md").write_text(f"---\ntitle: 测试\nauthor: 测试\ncover: {cover}\nsource_url: https://example.com/\ndigest: 测试\n---\n\n{body}\n", "utf-8")
+    (root / "article.md").write_text(f"---\ntitle: 测试\nauthor: {author}\ncover: {cover}\nsource_url: https://example.com/\ndigest: 测试\n---\n\n{body}\n", "utf-8")
     r = subprocess.run([sys.executable, "-I", str(BUILD), str(root)], capture_output=True, text=True)
     return root, r.returncode, r.stdout + r.stderr
 
@@ -157,6 +157,18 @@ case("回读接口失败", {"draft/get": {"errcode": 45009, "errmsg": "x"}}, S, 
 case("密钥文件权限过宽", {}, ["check"], 1, "权限过宽", h=home(0o644), not_called="stable_token")
 case("拒绝非本机测试地址", {}, ["check"], 1, "只允许 127", base="http://example.com")
 case("setup 不覆盖已有密钥", {}, ["setup"], 1, "已存在")
+
+for author, valid in (("甲" * 8, True), ("甲" * 9, False), ("a" * 16, True), ("a" * 17, False),
+                      ("胡祥恩与他的 AI 智能体", False), ("胡祥恩与AI智能体", True), ("胡祥恩与 AI智能体", False), ("甲" * 7 + "😀", False)):
+    sample, rc, out = article("测试署名", names=("card",), author=author)
+    check("排版时提示署名超长但仍可预览", rc == 0 and ("最多 8 字" in out) != valid, out)
+    if valid:
+        case("八字以内署名通过", {}, ["send", str(sample)], 0, "回读核对. 通过")
+        check("不截断署名", drafts["D1"]["author"] == author)
+    else:
+        case("署名超长在请求前拦住", {}, ["send", str(sample)], 1, "本地检查.*作者.*最多 8 字", not_called="stable_token")
+h = case("微信仍拒绝署名时提示改短", {"draft/add": {"errcode": 45110}}, S, 1, "45110.*缩短署名")
+case("明确拒绝后不需另建确认", {}, S, 0, "回读核对. 通过", h=h)
 
 # 多张配图
 MULTI = "![图甲](./images/a.jpg)\n\n第一段\n\n![图乙](./images/b.jpg)\n\n第二段\n\n![图甲](./images/a.jpg)"

@@ -21,6 +21,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I 不会自动加入脚本目录
+from draft_fields import LIMITS, too_long
+
 CONF = Path.home() / ".config/hu-wechat-mp"
 CRED = CONF / "credentials.json"
 OFFICIAL = "https://api.weixin.qq.com"
@@ -35,7 +38,7 @@ ADVICE = {
     45002: "正文超过长度限制，这篇改用预览页复制粘贴",
     45003: "标题超过长度限制",
     45004: "摘要超过长度限制",
-    45110: "作者名超过长度限制",
+    45110: "微信判定作者名过长，请缩短署名后再试（最多约 8 个汉字）",
     40007: "封面素材无效",
     50007: "账号已被冻结",
 }
@@ -158,9 +161,11 @@ def fractions(s):
 def load_article(root):
     _, front, _ = (root / "article.md").read_text("utf-8").split("---\n", 2)
     meta = dict(l.split(": ", 1) for l in front.strip().split("\n"))
-    for key, limit in (("title", 32), ("author", 16), ("digest", 120)):
-        if not meta.get(key) or len(meta[key]) > limit:
-            raise Stop(f"[本地检查] {key} 为空或超过 {limit} 字")
+    for key, (label, _) in LIMITS.items():
+        if not meta.get(key, "").strip():
+            raise Stop(f"[本地检查] {label}不能为空")
+        if issue := too_long(key, meta[key]):
+            raise Stop(f"[本地检查] {issue}")
     draft = root / "draft.html"
     if not draft.exists() or draft.stat().st_mtime < (root / "article.md").stat().st_mtime:
         raise Stop("[本地检查] draft.html 缺失或比 article.md 旧，请先运行 build.py")

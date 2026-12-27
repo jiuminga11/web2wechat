@@ -50,12 +50,20 @@ class Stop(Exception):
 
 # ---------- 抓取 ----------
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """不跟随任何跳转，免得请求被引到别的网站或本机地址。"""
+
+    def redirect_request(self, *_):
+        return None  # 随后按普通的 HTTP 错误处理
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def get(stage, url, progress=None):
     """progress(已下载, 总大小) 用来显示进度；网站传大文件时很慢。"""
     try:
-        with urllib.request.urlopen(url, timeout=60) as r:
-            if urllib.parse.urlsplit(r.geturl())[:2] != urllib.parse.urlsplit(url)[:2]:
-                raise Stop(f"[{stage}] 失败：被转到了别的网站，没有采用")
+        with OPENER.open(url, timeout=60) as r:
             total, data = int(r.headers.get("Content-Length") or 0), b""
             while len(data) <= LIMIT and (part := r.read(65536)):
                 data += part
@@ -64,6 +72,8 @@ def get(stage, url, progress=None):
             if len(data) < total:
                 raise Stop(f"[{stage}] 失败：没有下载完整，请重试")
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            raise Stop(f"[{stage}] 失败：网站要求跳转到别的地址，没有采用") from None
         raise Stop(f"[{stage}] 失败：HTTP {e.code}{'，没有这篇文章或这个版本' if e.code == 404 else ''}") from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         raise Stop(f"[{stage}] 失败：网络错误 {type(e).__name__}") from None
@@ -375,19 +385,26 @@ def compare(source, rendered):
     return len(a), sum(len(re.sub(r"\s", "", t)) for _, t, _, _ in a), diffs
 
 
-def verify(root):
-    """重新核对一篇已排版的文章，返回 (说明, 错误, 提醒)。"""
-    src, rendered = root / "source", (root / "draft.html").read_text("utf-8")
+def verify(root, rendered=None, mode=None, theme=None):
+    """重新核对一篇已排版的文章，返回 (说明, 错误, 提醒)。
+
+    默认核对 draft.html；给出 rendered、mode 和 theme 时核对还没有保存的预览。
+    """
+    src = root / "source"
+    try:
+        rendered, wrong = build.for_check(root, rendered, mode, theme)
+    except SystemExit as e:
+        raise Stop(f"[逐字比对] 正文无法排版（{e}）") from None
     saved = sorted(src.glob("version-*.json")) or [src / "meta.json"]
     entry = json.loads(saved[-1].read_text("utf-8"))
     if entry.get("html"):
         paragraphs, chars, diffs = compare(entry["html"], rendered)
-        return f"{paragraphs} 段，{chars} 字，加粗和链接也一致", diffs, []
+        return f"{paragraphs} 段，{chars} 字，加粗和链接也一致", diffs + wrong, []
     if not (src / "removed.json").is_file():
-        return "", [], ["这篇是手工整理的 PDF，没有自动核对"]
+        return "", wrong, ["这篇是手工整理的 PDF，没有自动核对"]
     load = lambda name: json.loads((src / name).read_text("utf-8")) if (src / name).is_file() else []
     chars, errors, warnings = pdf_check.check((src / "article.pdf").read_bytes(), load("removed.json"), load("moved.json"), rendered, entry.get("title", ""))
-    return f"{chars} 字" + ("" if warnings else "，上标、加粗和链接也一致"), errors, warnings
+    return f"{chars} 字" + ("" if warnings else "，上标、加粗和链接也一致"), errors + wrong, warnings
 
 
 # ---------- 命令 ----------

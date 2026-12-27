@@ -7,11 +7,18 @@
 指定，正文图片写在正文里，两者可以相同也可以不同。
 """
 import html
+import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I 不会自动加入脚本目录
+from draft_fields import LIMITS, too_long
+import post_layout
+import themes
 
 INK, GREEN, RED, TINT = "#20343b", "#00695c", "#a63d22", "#ebf4f2"
 
@@ -162,16 +169,22 @@ def table(rows):
     return "".join(out)
 
 
-def links(rendered):
+def links(rendered, *, styled=False):
     """公众号正文不能放外链：链接文字后加编号，网址列在文末。"""
     urls = []
 
     def mark(m):
-        if m[2] not in urls:
-            urls.append(m[2])
-        return f'<span style="{LINK}">{m[1]}</span><sup style="{SUP}">[{urls.index(m[2]) + 1}]</sup>'
+        url, text, style = (m[1], m[3], m[2] or LINK) if styled else (m[2], m[1], LINK)
+        if url not in urls:
+            urls.append(url)
+        return f'<span style="{style}">{text}</span><sup style="{SUP}">[{urls.index(url) + 1}]</sup>'
 
-    rendered = re.sub(r'\[([^\[\]]+)\]\((https?://[^\s()<>"]+)\)', mark, rendered)
+    if styled:
+        rendered = re.sub(r'<a href="([^"]+)"(?: style="([^"]+)")?>(.*?)</a>', mark, rendered, flags=re.S)
+        if '<a ' in rendered or '</a>' in rendered:
+            raise SystemExit("无法转换正文链接")
+    else:
+        rendered = re.sub(r'\[([^\[\]]+)\]\((https?://[^\s()<>"]+)\)', mark, rendered)
     if not urls:
         return rendered
     items = "".join(f'<p style="{REF}">[{i}] {u}</p>' for i, u in enumerate(urls, 1))
@@ -200,7 +213,22 @@ def endnotes(notes):
     return f'\n<section style="{NOTES}"><p style="{NOTEHEAD}">注释</p>{items}</section>'
 
 
-def render(body):
+STYLED = "<!-- web2wechat:styled -->\n"
+
+
+def render(body, adjust=None):
+    """adjust 用来在转换链接之前调整保留下来的 HTML 正文，见 themes.supplement。"""
+    # HTML 排版块只允许跟在可选的文首封面之后。不对 HTML 再做 Markdown 替换。
+    if STYLED in body:
+        before, _, fragment = body.partition(STYLED)
+        if before.strip() and not re.fullmatch(r'!\[[^\]\n]*\]\(\./images/[\w-]+\.jpg\)', before.strip()):
+            raise SystemExit("原样排版块之前仅允许一张封面图")
+        try:
+            safe = post_layout.parse(fragment)
+        except ValueError as e:
+            raise SystemExit(f"无法保留网页排版：{e}") from None
+        safe = adjust(safe) if adjust else safe
+        return (render(before) + "\n" if before.strip() else "") + links(safe, styled=True)
     out, notes = [], []
     for block in re.split(r"\n\s*\n", body.strip()):
         block = block.strip()
@@ -249,7 +277,63 @@ def render(body):
     return f'<section style="{ROOT}">' + main + endnotes(notes) + sep + refs + "</section>"
 
 
-def make_image(root, ref):
+MODES = ("smart", "original", "template")
+
+
+def layout_of(meta):
+    """article.md 里选定的排版方式。没有写的是旧文章，按原来的排版。"""
+    return meta.get("layout_mode", "original"), meta.get("theme", "hu")
+
+
+def render_layout(body, mode, theme):
+    """按排版方式渲染，保留 <!--image--> 标记。
+
+    original 用原有排版；smart 保留 HTML 正文，只补缺少的样式，没有样式的正文套模板；template 一律套模板。
+    """
+    if mode not in MODES or theme not in themes.CATALOG:
+        raise SystemExit("没有这种排版方式或模板")
+    styled = STYLED in body
+    if mode == "original":
+        return render(body)
+    if mode == "smart" and styled and themes.designed(body.partition(STYLED)[2]):
+        return render(body, lambda safe: themes.supplement(safe, theme))
+    return themes.template(render(body), theme, SimpleNamespace(**globals()), styled)
+
+
+def unmark(rendered):
+    return re.sub(r"<!--/?image-->", "", rendered)
+
+
+def render_article(body, mode, theme):
+    """可直接发布或预览的正文，与 draft.html 相同。"""
+    return unmark(render_layout(body, mode, theme))
+
+
+def for_check(root, rendered=None, mode=None, theme=None):
+    """供来源模块核对。返回 (换回原排版样式的正文, 错误)，不写文件。
+
+    不给 rendered 时读 draft.html，不给 mode 和 theme 时用 article.md 里的。文字、标签和图片都取自
+    rendered 本身，所以后面与原文的比对查的仍是这份草稿。
+    """
+    _, front, body = (root / "article.md").read_text("utf-8").split("---\n", 2)
+    meta = dict(l.split(": ", 1) for l in front.strip().split("\n"))
+    chosen = mode is not None or "layout_mode" in meta
+    saved = layout_of(meta)
+    mode, theme = mode or saved[0], theme or saved[1]
+    if rendered is None:
+        rendered = (root / "draft.html").read_text("utf-8")
+    errors = []
+    if (chosen or STYLED in body) and rendered != render_article(body, mode, theme):
+        errors.append("草稿与选定的排版不一致，请重新排版并检查样式和配图。")
+    if mode == "original":
+        return rendered, errors
+    plain = themes.restore(rendered, unmark(render(body)))
+    if plain is None:
+        return rendered, [*errors, "草稿的标签、图片或链接与正文不一致，请重新排版。"]
+    return plain, errors
+
+
+def make_image(root, ref, *, candidate=False):
     """把 ./images/<名字>.jpg 对应的原图转成 JPG，返回文件名。"""
     m = re.fullmatch(r"\./images/([\w-]+)\.jpg", ref)
     if not m:
@@ -269,11 +353,29 @@ def make_image(root, ref):
     for side, quality in ((None, 90), (1600, 88), (1200, 80)):  # 微信只收 1MB 以内的图，超过就缩小
         if side:
             img.thumbnail((side, side * 3))
-        for p in (root / "images" / name, root / "preview" / name):
+        targets = [root / 'images' / name]
+        if not candidate:
+            targets.append(root / 'preview' / name)
+        for p in targets:
             img.convert("RGB").save(p, quality=quality, optimize=True)
         if p.stat().st_size < 1_000_000:
             return name
     raise SystemExit(f"{name} 缩小后仍达到 1MB，微信不收，请先缩小 source/ 里的原图")
+
+
+def cover_options(root):
+    """只接受本篇生成的候选名，网页请求不接受任意图片路径。"""
+    path = root / 'covers.json'
+    if not path.is_file():
+        return []
+    return [item for item in json.loads(path.read_text('utf-8'))
+            if re.fullmatch(r'(?:option|img)-[1-9]\d*\.jpg', item['name'])]
+
+
+def prepare_options(root):
+    for item in cover_options(root):
+        if not (root/'images'/item['name']).exists():
+            make_image(root, './images/' + item['name'], candidate=True)
 
 
 def image_rows(cover, rendered):
@@ -286,9 +388,9 @@ def image_rows(cover, rendered):
     for p in parts[:-1:2]:
         text += re.sub(r"\s", "", html.unescape(re.sub(r"<[^>]+>", "", p)))
         before.append(text[-12:])
-    if names == [cover] and not before[0]:
+    if cover and names == [cover] and not before[0]:
         return row("配图", "封面和文首共用这一张，需手动上传", cover), "带排版复制，不含文首配图"
-    rows = [row("封面", "只作封面，不在正文里，需手动上传" if cover not in names else "正文里也用到，需手动上传", cover)]
+    rows = [row("封面", "只作封面，不在正文里，需手动上传" if cover not in names else "正文里也用到，需手动上传", cover)] if cover else []
     for i, (name, tail) in enumerate(zip(names, before), 1):
         rows.append(row(f"配图 {i}", f"粘贴正文后，插到“{tail}”之后" if tail else "粘贴正文后，插到文首", name))
     return "\n".join(rows), "带排版复制，不含配图" if names else "带排版复制"
@@ -335,27 +437,31 @@ def main():
     root = Path(sys.argv[1]).resolve()
     _, front, body = (root / "article.md").read_text("utf-8").split("---\n", 2)
     meta = dict(l.split(": ", 1) for l in front.strip().split("\n"))
-    for key, limit in (("title", 32), ("author", 16), ("digest", 120)):
-        if len(meta[key]) > limit:
-            print(f"提示：{key} 超过 {limit} 字，现在 {len(meta[key])} 字，导入前须改短")
+    for key in LIMITS:
+        if issue := too_long(key, meta[key]):
+            print(f"提示：{issue}")
     out = root / "preview"
     out.mkdir(exist_ok=True)
     (root / "images").mkdir(exist_ok=True)
-    rendered = render(body)
-    cover = make_image(root, meta["cover"])
-    for ref in dict.fromkeys(re.findall(r'^!\[.*?\]\((\S*?)(?: "\d+")?\)\s*$', body, re.M)):
-        if ref != meta["cover"]:
+    rendered = render_layout(body, *layout_of(meta))
+    missing = meta["cover"] == './images/cover.jpg' and (root/'source/page.html').is_file() and not any((root/'source').glob('cover.*'))
+    cover = None if missing else make_image(root, meta["cover"])
+    refs = re.findall(r'^!\[.*?\]\((\S*?)(?: "\d+")?\)\s*$', body.partition(STYLED)[0], re.M)
+    if STYLED in body:
+        refs.extend('./images/' + n for n in re.findall(r'<img src="(img-\d+\.jpg)"', rendered))
+    for ref in dict.fromkeys(refs):
+        if ref != meta["cover"] or missing:
             make_image(root, ref)
+    prepare_options(root)
     clean = re.sub(r"<!--image-->.*?<!--/image-->\n?", "", rendered, flags=re.S)
     (out / "wechat.html").write_text(clean, "utf-8")
     # 接口导入用：保留文首图片，src 由 push_draft.py 换成微信图床地址
-    (root / "draft.html").write_text(re.sub(r"<!--/?image-->", "", rendered), "utf-8")
-    page = PAGE
-    for k, v in (("TITLE", meta["title"]), ("AUTHOR", meta["author"]), ("DIGEST", meta["digest"]), ("URL", meta["source_url"])):
-        page = page.replace(f"@@{k}@@", html.escape(v))
+    (root / "draft.html").write_text(unmark(rendered), "utf-8")
     images, note = image_rows(cover, rendered)
-    page = page.replace("@@IMAGES@@", images).replace("@@COPYNOTE@@", note)
-    page = page.replace("@@BODY@@", rendered).replace("@@CLEAN@@", clean)
+    values = {"TITLE": html.escape(meta["title"]), "AUTHOR": html.escape(meta["author"]),
+              "DIGEST": html.escape(meta["digest"]), "URL": html.escape(meta["source_url"]),
+              "IMAGES": images, "COPYNOTE": note, "BODY": rendered, "CLEAN": clean}
+    page = re.sub(r"@@([A-Z]+)@@", lambda m: values[m[1]], PAGE)
     (out / "index.html").write_text(page, "utf-8")
     text = html.unescape(re.sub(r"<[^>]+>", "", clean))
     print("标题", len(meta["title"]), "摘要", len(meta["digest"]), "正文字数", len(re.sub(r"\s", "", text)), "HTML 字符", len(clean))

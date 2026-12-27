@@ -3,8 +3,7 @@
   python3 -I webpage.py add <网页文件>       生成 articles/upload/<编号>/
   python3 -I webpage.py check <文章目录>     运行 build.py 之后，把 draft.html 与原网页逐字比对
 
-网页写法各不相同，所以规则是：看得见的文字都放进正文；按钮、隐藏文字、与标题重复的页眉和菜单不放，
-但逐条写进导入记录。文字对不上就停止，不写文件。
+优先保留正文的安全样式。按钮、隐藏文字、重复的标题和正文区以外的内容另记，文字对不上就停止。
 """
 import base64
 import binascii
@@ -32,6 +31,7 @@ build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
 
 LIMIT = 30_000_000
+DETAIL = 30_000  # 字数超过这个数时不逐处列出差异，否则可能要算很久
 Image.MAX_IMAGE_PIXELS = 40_000_000
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 SILENT = {"script", "style", "template", "noscript", "head", "title"}  # 本来就不显示
@@ -131,7 +131,7 @@ def content(node):
     return tidy(" ".join(t.text for t in texts(node)))
 
 
-# ---------- 样式表：只看 display 和 visibility，用来判断隐藏和分行 ----------
+# ---------- 样式表：把常见选择器作用到的样式转成行内样式 ----------
 
 class Styles:
     PART = re.compile(r"(\*|[a-zA-Z][\w-]*)|\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:=[\"']?([^\"'\]]*)[\"']?)?\]")
@@ -139,14 +139,21 @@ class Styles:
     def __init__(self, css):
         css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.rules = []
+        self.variables = {}
+        self.partial = False
         for sel, body in self.top_level(css):
-            found = dict(re.findall(r"(?:^|;)\s*(display|visibility)\s*:\s*([\w-]+)", body))
-            if not found:
-                continue
+            if sel in (':root', 'html', 'body'):
+                for key, value in re.findall(r'(--[\w-]+)\s*:\s*([^;]+)', body):
+                    if len(value) <= 200:
+                        self.variables[key] = value.strip()
+                if sel == ':root':
+                    sel = 'html'
             for s in sel.split(","):
                 chain = self.selector(s.strip())
                 if chain:
-                    self.rules.append((self.weight(chain), len(self.rules), chain, found))
+                    self.rules.append((self.weight(chain), len(self.rules), chain, body))
+                else:
+                    self.partial = True
         self.rules.sort(key=lambda r: r[:2])
 
     @staticmethod
@@ -194,23 +201,38 @@ class Styles:
     def match(self, node, chain):
         if not self.fits(node, chain[-1][1]):
             return False
-        if len(chain) == 1:
-            return True
-        n = node.parent
-        while n:
-            if self.match(n, chain[:-1]):
-                return True
-            if chain[-1][0] == ">":
+        candidates = {node}
+        for i in range(len(chain) - 2, -1, -1):
+            parents = set()
+            for n in candidates:
+                if n.parent and chain[i+1][0] == ">":
+                    parents.add(n.parent)
+                elif n.parent:
+                    parents.update(n.parent.path())
+            candidates = {n for n in parents if self.fits(n, chain[i][1])}
+            if not candidates:
                 return False
-            n = n.parent
-        return False
+        return True
 
     def look(self, node):
-        out = {}
-        for _, _, chain, found in self.rules:
-            if self.match(node, chain):
-                out.update(found)
-        out.update(re.findall(r"(?:^|;)\s*(display|visibility)\s*:\s*([\w-]+)", node.attrs.get("style", "")))
+        out, important = {}, set()
+        rules = [body for _, _, chain, body in self.rules if self.match(node, chain)]
+        for body in [*rules, node.attrs.get('style', '')]:
+            for decl in body.split(';'):
+                key, sep, value = decl.partition(':')
+                key = key.strip().lower()
+                if len(decl) > 1000:
+                    self.partial = True
+                    continue
+                if not sep or not re.fullmatch(r'[a-z][a-z-]*', key):
+                    continue
+                value, priority = re.subn(r'\s*!important\s*$', '', value.strip(), flags=re.I)
+                if priority:
+                    important.add(key)
+                elif key in important:
+                    continue
+                out.pop(key, None)
+                out[key] = re.sub(r'var\((--[\w-]+)(?:,\s*([^()]+))?\)', lambda m: self.variables.get(m[1], m[2] or m[0]), value)
         return out
 
 
@@ -315,6 +337,7 @@ class Page:
     url: str = ""
     body: str = ""
     cover: str = ""
+    covers: list = field(default_factory=list)  # 候选封面；不改变正文图片和顺序
     files: dict = field(default_factory=dict)  # source/ 下的文件名 -> 内容
     removed: list = field(default_factory=list)  # [(原因, 文字, [第几段文字])]
     notes: list = field(default_factory=list)
@@ -418,8 +441,7 @@ class Converter:
         alt = re.sub(r"[\[\]()\n|]", " ", alt).strip()
         width = ' "240"' if drawn and abs(size[0] - size[1]) < 3 else f' "{size[0]}"' if size[0] < 300 else ""
         self.blocks.append(("image", f"![{alt}](./images/{name}.jpg{width})"))
-        if not self.page.cover and min(size) >= 300 and not drawn:
-            self.page.cover = f"./images/{name}.jpg"
+        return f"./images/{name}.jpg"
 
     def video(self, node):
         self.remove("视频的备用文字", node)
@@ -590,6 +612,223 @@ def parse(raw):
     return t
 
 
+def image_role(n):
+    """只用明确的元信息，不把周围段落里提到的“封面”误当作图片标签。"""
+    label = ' '.join(n.attrs.get(k, '')[:160] for k in ('alt', 'title', 'download', 'class', 'id', 'aria-label', 'data-role'))
+    if re.search(r'二维码|海报|头像|图标|水印|qr[-_ ]?code|poster|avatar|logo|icon', label, re.I):
+        return 'skip'
+    if 'data-cover' in n.attrs or re.search(r'封面|题图|首图|(?:^|[^a-z])cover(?:[^a-z]|$)', label, re.I):
+        return 'cover'
+    return ''
+
+
+def select_covers(c, nodes):
+    """先看内嵌的封面标记，再看适合 2.35:1 裁剪的横图，最后保留正文原顺序。"""
+    candidates = {key: (name, size) for key, (name, size, drawn) in c.seen.items() if not drawn and min(size) >= 300}
+    marked, skipped = set(), set()
+    extra = 0
+    for n in nodes:
+        if n.tag == 'meta' and (n.attrs.get('property') or n.attrs.get('name')) in ('og:image', 'twitter:image'):
+            role, src = 'cover', n.attrs.get('content', '')
+        elif n.tag in ('img', 'a', 'link'):
+            role = 'cover' if n.tag == 'link' and n.attrs.get('rel') == 'image_src' else image_role(n)
+            src = n.attrs.get('src' if n.tag == 'img' else 'href', '')
+        else:
+            continue
+        if not role or not src.startswith('data:image/'):
+            continue
+        kind, raw = data_url(src)
+        if not raw or kind not in ('image/jpeg', 'image/jpg', 'image/png', 'image/webp'):
+            continue
+        key = hashlib.sha256(raw).hexdigest()
+        if role == 'skip':
+            skipped.add(key)
+            continue
+        marked.add(key)
+        if key in candidates or key in c.seen or extra >= 8:
+            continue
+        try:
+            with Image.open(io.BytesIO(raw), formats=list(EXT)) as img:
+                w, h = img.size
+                if min(w, h) < 300 or w*h > 12_000_000 or getattr(img, 'n_frames', 1) != 1:
+                    continue
+                img.load()
+                ext = EXT[img.format]
+        except (ValueError, OSError, Image.DecompressionBombError):
+            continue
+        extra += 1
+        name = f'option-{extra}'
+        c.page.files[f'{name}.{ext}'] = raw
+        candidates[key] = name, (w, h)
+
+    def rank(key):
+        w, h = candidates[key][1]
+        wide = w / h >= 1.25
+        return (key not in marked, not wide, abs(w / h - 2.35) if wide else 0)
+
+    for key in sorted((k for k in candidates if k not in skipped), key=rank):
+        name, (w, h) = candidates[key]
+        if key in marked:
+            label = '横版封面' if w > h else '方形封面' if w == h else '竖版封面'
+        else:
+            label = '正文配图 ' + name.split('-')[-1]
+        c.page.covers.append(dict(name=name+'.jpg', label=label, width=w, height=h))
+    if c.page.covers:
+        c.page.cover = './images/' + c.page.covers[0]['name']
+    return c.page
+
+
+def article_region(root, nodes):
+    """只在能确定边界时取独立正文。图片、视频等与 article 并排的网页仍按整页处理。"""
+    candidates = [n for n in nodes if n.tag == 'article' and root in n.path()]
+    if len(candidates) != 1:
+        return root
+    post = candidates[0]
+    if any(n.tag in ('template', 'noscript', 'head') or 'hidden' in n.attrs for n in post.path()):
+        raise Stop('[转换] 正文区被隐藏，请核对原网页')
+    for n in descend(root):
+        if any(a is post or a.tag in SILENT or a.tag in CONTROLS or a.tag in ('aside', 'header', 'footer', 'h1') or 'hidden' in a.attrs for a in n.path()):
+            continue
+        if n.tag == 'img' and image_role(n) == 'cover':
+            continue
+        if n.tag in ('video', 'img', 'audio'):
+            return root
+        # article 也可能只是小卡片。有区外段落时不要把正文误判成工具栏。
+        if n.tag == '#text' and n.text.strip() and not any(a.tag == 'a' or 'info' in a.attrs.get('class','').split() for a in n.path()):
+            return root
+    return post
+
+
+def outside(c, node, region):
+    """记录明确正文区之外的文字，避免把编辑说明等误作文章内容。"""
+    path = set(region.path())
+    def walk(n):
+        if n is region:
+            return
+        if n not in path:
+            c.remove('正文区以外', n)
+            return
+        for child in n.kids:
+            walk(child)
+    walk(node)
+
+
+def styled_body(c, root, nodes):
+    """从解析树构造白名单片段；不透传原标签、选择器、事件或脚本。"""
+    layout = build.post_layout
+    ignored = set()
+    inherited = {'font-family', 'font-size', 'font-weight', 'font-style', 'color', 'line-height', 'text-align', 'letter-spacing', 'word-break', 'overflow-wrap'}
+    base = {}
+    rem = 16.0
+    for ancestor in reversed(list(root.path())[1:]):
+        rules = c.styles.look(ancestor)
+        if rules.get('display') == 'none' or rules.get('visibility') == 'hidden':
+            raise Stop('[转换] 正文区被隐藏，请核对原网页')
+        if ancestor.tag == 'html' and (m := re.fullmatch(r'(\d+(?:\.\d+)?)(px|%)', rules.get('font-size',''))):
+            rem = float(m[1]) * (0.16 if m[2] == '%' else 1)
+        base.update((k, v) for k, v in rules.items() if k in inherited)
+        if bg := rules.get('background-color') or rules.get('background'):
+            base['background-color'] = bg
+    if c.styles.partial or any(n.tag == 'link' and n.attrs.get('rel') == 'stylesheet' for n in nodes) or any('@media' in css for css in c.tree.css):
+        c.note('仅保留正文可用的静态样式，不加载外部样式表，不套用交互和媒体查询规则。')
+
+    def walk(n):
+        if n.tag == '#text':
+            return html.escape(n.text, quote=False)
+        if n.tag in SILENT or n.tag in ('meta', 'base', 'link'):
+            return ''
+        css = c.styles.look(n)
+        if 'hidden' in n.attrs or css.get('display') == 'none' or css.get('visibility') == 'hidden':
+            c.remove('隐藏的文字', n)
+            return ''
+        if n.tag in CONTROLS or n.attrs.get('aria-hidden') == 'true':
+            c.remove(CONTROLS.get(n.tag, '装饰'), n)
+            return ''
+        if n.tag == 'h1' and c.first_h1:
+            c.first_h1 = False
+            if norm(content(n)) == norm(c.page.title):
+                c.remove('与标题相同的大标题', n)
+                return ''
+        if n.tag == 'math' or 'katex' in n.attrs.get('class', '') or 'MathJax' in n.attrs.get('class', ''):
+            raise Stop('[转换] 上传的网页暂不支持公式，请核对原文')
+        if n.tag == 'video':
+            c.video(n)
+            poster = n.attrs.get('poster', '')
+            if not poster:
+                return ''
+            alt = n.attrs.get('aria-label') or '视频封面'
+            return f'<p><img src="{html.escape(poster)}" alt="{html.escape(alt)}" style="max-width:100%;"></p>'
+        tag = n.tag
+        if n is root:
+            tag = 'article'
+        elif tag in ('html', 'main', 'header', 'footer', 'aside', 'figure', 'article'):
+            tag = 'section'
+        else:
+            tag = {'figcaption': 'p', 'small': 'span', 'cite': 'em'}.get(tag, tag)
+        if tag == 'img' and not layout.DATA_IMAGE.fullmatch(n.attrs.get('src', '')):
+            if n.attrs.get('src', '').startswith('data:'):
+                raise ValueError('图片需要单独转换')
+            c.note('有图片未内嵌，无法随单个文件导入。')
+            return ''
+        if (tag not in layout.CHILDREN and tag not in ('article', 'img', 'br', 'hr')) or any(k in n.attrs for k in ('colspan', 'rowspan', 'start')):
+            raise ValueError(f'暂不支持 <{tag}> 的结构')
+        if n is root:
+            css = {**base, **css}
+        attrs = ''
+        if tag == 'img':
+            src, alt = n.attrs.get('src', ''), n.attrs.get('alt', '')
+            attrs = f' src="{html.escape(src)}" alt="{html.escape(alt)}"'
+            css.setdefault('max-width', '100%')
+            if re.fullmatch(r'[1-9]\d{0,2}', n.attrs.get('width', '')):
+                css.setdefault('width', n.attrs['width'] + 'px')
+        elif tag == 'a':
+            url = c.link(n)
+            if url:
+                attrs = f' href="{html.escape(url)}"'
+            else:
+                tag = 'span'
+        if css.get('width', '').endswith('px'):
+            css.setdefault('max-width', '100%')
+            css.setdefault('box-sizing', 'border-box')
+        style = ''
+        for k, v in css.items():
+            if k in ('background', 'background-color') and 'gradient(' in v:
+                ignored.add('渐变背景')
+                if color := re.search(r'#[a-fA-F0-9]{3,8}\b', v):
+                    v = color[0]
+                else:
+                    raise ValueError('无法确定渐变背景的底色')
+            v = re.sub(r'(?<![\w.])(\d{1,4}(?:\.\d{1,4})?)rem\b', lambda m: f'{rem*float(m[1]):.6g}px', v)
+            try:
+                style += layout.clean_style(f'{k}:{v}', tag)
+            except ValueError:
+                ignored.add(k)
+        if style:
+            attrs += f' style="{html.escape(style)}"'
+        if tag == 'img':
+            img = f'<img{attrs}>'
+            # 直接放在容器里的图片也用独立段落，以便复制正文时仅去掉图片。
+            return img if n.parent.tag == 'p' else f'<p style="margin:0;">{img}</p>'
+        if tag in VOID:
+            return f'<{tag}{attrs}>'
+        return f'<{tag}{attrs}>' + ''.join(walk(k) for k in n.kids) + f'</{tag}>'
+
+    def extract(src, alt):
+        ref = c.picture(src, alt)
+        if not ref:
+            raise ValueError('图片无法转换')
+        return ref
+
+    fragment = walk(root)
+    if ' style="' not in fragment:
+        raise ValueError('正文没有可用的内嵌样式')
+    body = layout.parse(fragment, extract=extract)
+    if ignored:
+        c.note('未保留的样式属性：' + '、'.join(sorted(ignored)[:12]))
+    c.note('已保留 HTML 正文的安全样式。微信可能调整字体、间距等，请在后台手机预览中复核。')
+    return build.STYLED + body
+
+
 def convert(raw):
     tree = parse(raw)
     c = Converter(tree)
@@ -602,8 +841,42 @@ def convert(raw):
     page.title = next((t for t in titles if t), "")
     page.author, page.digest = meta.get("author", ""), meta.get("description") or meta.get("og:description", "")
     canonical = next((n.attrs.get("href", "") for n in nodes if n.tag == "link" and n.attrs.get("rel") == "canonical"), "") or meta.get("og:url", "")
-    page.url = canonical if re.fullmatch(r"https?://\S+", canonical) else ""
-    c.walk(next((n for n in nodes if n.tag == "body"), tree.root))
+    root = next((n for n in nodes if n.tag == 'body'), tree.root)
+    region = article_region(root, nodes)
+    if region is not root:
+        outside(c, root, region)
+        heading = next((content(n) for n in descend(region) if n.tag == 'h1'), '')
+        if not heading:
+            heading = next((content(n) for n in nodes if n.tag == 'h1' and not any(a.tag in ('aside', 'nav', 'header') for a in n.path())), '')
+        page.title = meta.get('og:title') or heading or page.title
+        c.note('仅取网页的 article 正文区；标题、署名、导航和侧栏等区外内容不重复放入正文。')
+        # 有独立编辑栏时读取其表单值；正文范围和样式识别不依赖它。
+        fields = {n.attrs.get('id'):content(n) for n in nodes if 'value' in n.attrs.get('class','').split() and any(a.tag=='aside' for a in n.path())}
+        if fields.get('title') == page.title:
+            page.author = fields.get('author') or page.author
+            page.digest = fields.get('brief') or page.digest
+            canonical = fields.get('zh') or canonical
+    # 以 --- 结尾的网址会被当成 article.md 元信息的结束行
+    page.url = canonical if re.fullmatch(r"https?://[^\s<>\"]+", canonical) and not canonical.endswith("---") else ""
+    if region is not root or tree.css or any(n.attrs.get('style') or n.attrs.get('rel') == 'stylesheet' for n in nodes):
+        checkpoint = len(page.removed), len(page.notes)
+        try:
+            page.body = styled_body(c, region, nodes)
+        except ValueError as e:
+            # 复杂结构仍按原有转换器保留正文、图片及视频，并显式说明回退。
+            page.removed, page.notes = page.removed[:checkpoint[0]], page.notes[:checkpoint[1]]
+            c = Converter(tree)
+            c.page = page
+            page.files, page.cover = {}, ''
+            c.note(f'原排版无法完整保留（{e}），已改用通用排版，请核对预览。')
+        else:
+            text = tidy(html.unescape(re.sub('<[^>]*>', '', page.body)))
+            if len(norm(text)) < 20:
+                raise Stop('[转换] 正文区几乎没有文字，请核对原网页')
+            page.title = page.title or '未命名网页'
+            page.digest = page.digest or text[:100]
+            return select_covers(c, nodes)
+    c.walk(region)
     c.flush()
     out, last = [], ""
     for kind, text in c.blocks:
@@ -619,7 +892,7 @@ def convert(raw):
         raise Stop("[转换] 网页里几乎没有文字。内容可能靠脚本显示，请在浏览器里打开后另存为单个网页文件再上传")
     page.digest = page.digest or next((re.sub(r"\*\*|\[([^\]]*)\]\([^)]*\)", r"\1", t)[:100] for k, t in c.blocks if k == "p" and not t.startswith("*")), "")
     page.title = page.title or "未命名网页"
-    return page
+    return select_covers(c, nodes)
 
 
 # ---------- 比对：另外读一遍网页里的全部文字，减去 removed，与排版结果逐字对照 ----------
@@ -657,6 +930,8 @@ def compare(raw, removed, rendered):
     b = norm(html.unescape(re.sub(r"<[^>]+>", "", body)))
     if a == b:
         return len(a), []
+    if max(len(a), len(b)) > DETAIL:
+        return len(a), [f"网页与排版的文字不一致，篇幅过长未做明细（网页 {len(a)} 字，排版 {len(b)} 字）"]
     ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
     return len(a), [f"网页[{a[i:j][:80]}]  排版[{b[k:l][:80]}]  位置在“{a[max(0, i - 10):i]}”之后" for op, i, j, k, l in ops if op != "equal"]
 
@@ -677,7 +952,7 @@ def add(raw, filename, articles=REPO / "articles"):
         raise Stop(f"[逐字比对] 失败：转换出的正文无法排版（{e}）") from None
     if diffs:
         raise Stop(f"[逐字比对] 有 {len(diffs)} 处不一致，没有写入文件。常见原因是原文含有 * # | 等排版符号\n" + "\n".join(diffs[:5]))
-    one = lambda s: re.sub(r"-{3}$", "", tidy(s)).strip()
+    one = lambda s: re.sub(r"(?:\s*-{3})+$", "", tidy(s)).strip()
     meta = {"title": one(page.title), "author": one(page.author), "cover": page.cover or "./images/cover.jpg", "source_url": page.url, "digest": one(page.digest) or one(page.title)}
     today = datetime.date.today().isoformat()
     left = {}
@@ -691,16 +966,31 @@ def add(raw, filename, articles=REPO / "articles"):
     (root / "source").mkdir(parents=True)
     for name, data in {"page.html": raw, "removed.json": json.dumps(page.removed, ensure_ascii=False, indent=1).encode(), **page.files}.items():
         (root / "source" / name).write_bytes(data)
+    if page.covers:
+        (root / 'covers.json').write_text(json.dumps(page.covers, ensure_ascii=False, indent=2), 'utf-8')
     (root / "article.md").write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in meta.items()) + f"---\n\n{page.body}\n", "utf-8")
     (root / "导入记录.md").write_text("\n".join(lines), "utf-8")
     print(f"[逐字比对] 通过：{chars} 字\n[写入] 完成：{root}", *[f"提示：{n}" for n in notes], sep="\n")
     return root
 
 
-def verify(root):
-    """重新核对一篇已排版的文章，返回 (说明, 错误, 提醒)。"""
-    chars, diffs = compare((root / "source/page.html").read_bytes(), json.loads((root / "source/removed.json").read_text("utf-8")), (root / "draft.html").read_text("utf-8"))
-    return f"{chars} 字", diffs, []
+def verify(root, rendered=None, mode=None, theme=None):
+    """重新核对一篇已排版的文章，返回 (说明, 错误, 提醒)。
+
+    默认核对 draft.html；给出 rendered、mode 和 theme 时核对还没有保存的预览。
+    """
+    try:
+        rendered, errors = build.for_check(root, rendered, mode, theme)
+    except SystemExit as e:
+        raise Stop('排版块校验失败，请检查 article.md') from e
+    chars, diffs = compare((root / 'source/page.html').read_bytes(), json.loads(removed_path(root).read_text('utf-8')), rendered)
+    return f"{chars} 字", diffs + errors, []
+
+
+def removed_path(root):
+    """旧版转为保留样式时另存核对清单，原始上传目录不动。"""
+    current = root / 'removed.json'
+    return current if current.is_file() else root / 'source/removed.json'
 
 
 def check(root):
