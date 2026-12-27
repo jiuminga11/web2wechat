@@ -26,7 +26,7 @@ const must = (ok, what) => { console.log(ok ? "  好" : "  坏", what); if (!ok)
     const frame = page.frameLocator("#view");
     await frame.locator("h1").waitFor();
     must((await frame.locator("h1").textContent()).includes("浏览器里走一遍"), "预览显示文章");
-    must((await page.textContent("#check")).includes("已和原文逐字核对"), "显示核对结果");
+    must(await page.isVisible("#proof") && (await page.textContent("#proof")).includes("已和原文逐字核对"), "看得见核对结果");
     must(await page.isDisabled("#send"), "没勾选时按钮不能点");
     await page.check("#c1");
     must(await page.isEnabled("#send"), "勾选后可以点");

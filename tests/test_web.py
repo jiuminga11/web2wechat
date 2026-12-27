@@ -158,6 +158,8 @@ def check(name, ok, detail=""):
 
 
 # 登录
+ids = re.findall(r'\bid="([^"]+)"', w.PAGE)
+check("页面里的编号不重复", len(ids) == len(set(ids)), [i for i in ids if ids.count(i) > 1])
 link = essay(1)
 COOKIE = ""
 check("没登录看不到文章", "已抓取" not in ask("GET", "/")[1] and ask("GET", "/view/00000001/")[0].status == 401)
