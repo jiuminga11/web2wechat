@@ -23,6 +23,7 @@ button.text{border:0;padding:8px 0;text-decoration:underline;background:none}
 .hint{margin:10px 0 0;font-size:14px;color:#4d6067}
 .msg{margin:14px 0 0;padding:10px 12px;border-left:3px solid #00695c;background:#ebf4f2;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg.bad{border-color:#a63d22;background:#fbefeb;color:#7c2a15}
+#transfer{display:block;width:100%;height:10px;margin-top:14px;accent-color:#00695c}
 ul{list-style:none;margin:0;padding:0}li{border-top:1px solid #dfe8e6}li:first-child{border:0}
 li{display:flex;align-items:center;gap:14px}li a{flex:1;min-width:0;display:flex;gap:12px;justify-content:space-between;padding:13px 0;color:#20343b;text-decoration:none}li a:hover span:first-child{text-decoration:underline}
 li button.text{flex:none;font-size:14px;min-height:44px}summary{margin-top:18px;padding:8px 0;cursor:pointer;color:#4d6067}#gone{margin-top:6px}.tag{flex:none;font-size:14px;color:#4d6067}.tag.done{color:#00695c}.tag.unknown{color:#a63d22;font-weight:700}
@@ -47,6 +48,7 @@ a.pick{text-decoration:none;margin-top:8px}.wide{width:100%}#warn{margin:0 0 16p
 <div class="part"><h1>或者上传网页文件</h1>
 <form class="go" id="up"><input id="page" type="file" required aria-label="网页文件" accept=".html,.htm,text/html"><button class="main">上传并排版</button></form>
 <p class="hint">选一个 .html 文件，图片要包含在文件里，最大 30MB。网页里的脚本不会运行，视频需要另外在公众号后台上传。</p>
+<progress id="transfer" aria-label="服务器已确认的上传进度" hidden></progress>
 <div class="msg" id="m5" role="status" hidden></div></div></div>
 <h2>已抓取的文章</h2><div class="box"><ul id="list"></ul></div><div class="msg" id="m6" role="status" hidden></div>
 <details id="away" hidden><summary></summary><div class="box"><p class="hint">只是不在上面显示，文件还保存在服务器上，公众号后台的草稿也不受影响。</p><ul id="gone"></ul></div></details>
@@ -82,12 +84,88 @@ function say(id,text,bad){var m=$(id);m.hidden=!text;m.textContent=text||"";m.cl
 function call(path,data,btn,doing,box){
   if(busy)return Promise.reject();
   busy=true;var old=btn.textContent;btn.disabled=true;btn.textContent=doing;say(box,"");
-  var file=data instanceof File,head={"Content-Type":file?"application/octet-stream":"application/json","X-Requested-With":"web2wechat"};
-  if(file)head["X-File-Name"]=encodeURIComponent(data.name);
-  return fetch(path,{method:"POST",headers:head,body:file?data:JSON.stringify(data)})
+  var head={"Content-Type":"application/json","X-Requested-With":"web2wechat"};
+  return fetch(path,{method:"POST",headers:head,body:JSON.stringify(data)})
   .then(function(r){return r.json()},function(){throw Error("网络断了，操作可能已经完成。请刷新页面查看状态，不要直接重试")})
   .catch(function(e){return{error:e instanceof SyntaxError?"服务器没有正常回应，操作可能已经完成。请刷新页面查看状态，不要直接重试":e.message}})
   .then(function(r){busy=false;btn.disabled=false;btn.textContent=old;if(r.error){say(box,r.error,true);throw 0}return r})
+}
+// 只重试网页文件的当前分段。存草稿仍走上面的单次请求，绝不自动重发。
+var pendingUpload=null;
+function startUpload(file){
+  var bytes=crypto.getRandomValues(new Uint8Array(16));
+  return {file:file,id:Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join(""),offset:0};
+}
+async function sendPart(task,bytes,last){
+  var headers={"Content-Type":"application/octet-stream","X-Requested-With":"web2wechat",
+    "X-File-Name":encodeURIComponent(task.file.name),"X-Upload-Id":task.id,
+    "X-Upload-Size":String(task.file.size),"X-Upload-Offset":String(task.offset)};
+  var attempt=0,waits=0;
+  while(true){
+    var controller=new AbortController(),timer=setTimeout(()=>controller.abort(),last?90000:60000);
+    var status=0,result=null;
+    try{
+      var response=await fetch("/api/upload-part",{method:"POST",headers:headers,body:bytes,signal:controller.signal});
+      status=response.status;
+      result=await response.json();
+    }catch(e){
+      // 网络中断也可能发生在已收到状态码、但确认消息只收到一半时。
+    }finally{clearTimeout(timer)}
+    if(status===200&&result)return result;
+    if(status===409&&result&&result.restart)return result;
+    if(status===409&&result&&result.busy){
+      attempt=0;
+      if(++waits>20)throw Error("服务器仍在处理，请稍后查看文章列表。未出现时可以点“继续上传”。");
+      say("m5",result.error+"，正在等待服务器确认…");
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      continue;
+    }
+    var retry=!status||[408,502,503,504,520,521,522,523,524,530].includes(status)||([200,409].includes(status)&&!result);
+    if(!retry){
+      pendingUpload=null;
+      if(status===401||status===403)throw Error("登录已失效或请求被拒绝，请刷新页面重新登录后再上传。");
+      if(status===413)throw Error("文件过大，最多 30MB。");
+      throw Error((result&&result.error)||"上传失败（HTTP "+status+"），请刷新页面查看文章列表。");
+    }
+    var cause=status===408||controller.signal.aborted?"上传超时":status>=500?"服务器暂时无法响应":"没有收到完整的上传确认";
+    if(attempt===2)throw Error(cause+"。请稍后点“继续上传”，不会提交公众号草稿。");
+    say("m5",cause+"，正在重试当前段（"+(++attempt)+"/2）…");
+    await new Promise(resolve=>setTimeout(resolve,1000*attempt));
+  }
+}
+async function uploadPage(file,button){
+  if(busy)return;
+  if(!file.size||file.size>30000000)return say("m5",file.size?"文件太大，最多 30MB":"文件为空，请重新选择。",true);
+  var bar=$("transfer"),part=512*1024,restarted=false;
+  busy=true;button.disabled=$("page").disabled=true;button.textContent="正在上传…";
+  bar.max=file.size;bar.hidden=false;
+  try{
+    if(!pendingUpload||pendingUpload.file!==file)pendingUpload=startUpload(file);
+    while(pendingUpload.offset<file.size){
+      var task=pendingUpload,end=Math.min(task.offset+part,file.size),last=end===file.size;
+      bar.value=task.offset;
+      var prefix=restarted&&!task.offset?"上次进度已过期，重新上传。":"";
+      var stage=last?"正在上传最后一段并等待排版，请保持页面打开。":"正在上传第 "+(1+Math.floor(task.offset/part))+" / "+Math.ceil(file.size/part)+" 段。";
+      say("m5",prefix+stage+"服务器已确认 "+Math.floor(100*task.offset/file.size)+"%。");
+      var bytes;
+      try{bytes=await file.slice(task.offset,end).arrayBuffer()}
+      catch(e){pendingUpload=null;throw Error("无法读取所选文件，请确认文件已保存在本机，重新选择后上传。")}
+      var result=await sendPart(task,bytes,last);
+      if(result.restart&&!restarted){
+        restarted=true;pendingUpload=startUpload(file);continue;
+      }
+      if(last&&result.folder){
+        bar.value=file.size;say("m5","上传完成，正在打开文章…");
+        pendingUpload=null;location.href="/a/"+result.folder;return;
+      }
+      if(last||!Number.isSafeInteger(result.next)||result.next<end||result.next>=file.size){pendingUpload=null;throw Error(result.error||"上传进度与服务器不一致，请重新选择文件。")}
+      task.offset=end;
+    }
+  }catch(e){say("m5",e.message,true)}
+  finally{
+    busy=false;button.disabled=$("page").disabled=false;
+    button.textContent=pendingUpload?"继续上传":"上传并排版";
+  }
 }
 function el(tag,text,cls){var e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
 function get(link,version,btn,box){call("/api/fetch",{link:link,version:version},btn,"正在抓取…",box).then(function(r){r.job?wait(r.job,btn,box):location.href="/a/"+r.folder},function(){})}
@@ -150,9 +228,8 @@ if(D.list){
   $("home").hidden=false;
   rows(D.list);
   $("go").onsubmit=function(e){e.preventDefault();get($("link").value,null,this.querySelector("button"),"m1")};
-  $("up").onsubmit=function(e){e.preventDefault();var f=$("page").files[0];if(!f)return;
-    if(f.size>3e7)return say("m5","文件太大，最多 30MB",true);
-    call("/api/upload",f,this.querySelector("button"),"正在上传和排版…","m5").then(function(r){location.href="/a/"+r.folder},function(){})};
+  $("page").onchange=function(){pendingUpload=null;$("transfer").hidden=true;say("m5","");$("up").querySelector("button").textContent="上传并排版"};
+  $("up").onsubmit=function(e){e.preventDefault();var f=$("page").files[0];if(f)uploadPage(f,this.querySelector("button"))};
   if(D.job)wait(D.job,$("go").querySelector("button"),"m1");
   $("check").onclick=function(){call("/api/check",{},this,"正在检查…","m2").then(function(r){say("m2",r.message,!r.ok)},function(){})}
 }else{

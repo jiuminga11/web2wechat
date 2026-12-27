@@ -55,10 +55,45 @@ const must = (ok, what) => { console.log(ok ? "  好" : "  坏", what); if (!ok)
     await fits("桌面"); await page.screenshot({ path: path.join(shots, "4-desktop.png") });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(base);
-    await page.setInputFiles("#page", webpage);
+    // 让文件跨三段。第二段模拟隧道和网络中断，最后一段丢掉响应。
+    const size = 512 * 1024;
+    const upload = Buffer.concat([fs.readFileSync(webpage), Buffer.alloc(2 * size, 32)]);
+    const offsets = [];
+    page.on("request", r => {
+      if (r.url() === base + "/api/upload-part") offsets.push(Number(r.headers()["x-upload-offset"]));
+    });
+    await page.evaluate(size => {
+      const request = window.fetch;
+      const delay = window.setTimeout;
+      window.setTimeout = (fn, ms, ...args) => delay(fn, ms <= 3000 ? 5 : ms, ...args);
+      let failed = 0, lost = false, waits = 0;
+      window.fetch = async (url, opts) => {
+        if (url !== "/api/upload-part") return request(url, opts);
+        const offset = Number(opts.headers["X-Upload-Offset"]);
+        if (offset === size) {
+          if (++failed === 1) return new Response(null, {status: 530});
+          if (failed === 2) return new Response("{", {status: 409});
+          if (failed === 3) throw new TypeError("模拟传输中断");
+          if (++waits <= 4) return Response.json({busy:true,error:"正在排版"}, {status:409});
+        }
+        const response = await request(url, opts);
+        if (offset === 2 * size && !lost) {
+          lost = true;
+          await response.text();
+          throw new TypeError("模拟确认丢失");
+        }
+        return response;
+      };
+    }, size);
+    await page.setInputFiles("#page", {name: "公众号排版稿.html", mimeType: "text/html", buffer: upload});
     await fits("带上传的首页"); await shot("5-upload");
     await page.click("#up button");
+    await page.waitForFunction(() => document.querySelector("#up button").textContent === "继续上传");
+    must(await page.locator("#transfer").evaluate(e => e.value) === size, "断线时保留已确认进度");
+    must((await page.textContent("#m5")).includes("不会提交公众号草稿"), "提示可继续上传，不是草稿结果不明");
+    await page.click("#up button");
     await page.waitForURL("**/a/**");
+    must(offsets.join() === [0, size, 2 * size, 2 * size].join(), "只补传未确认段，最后一段可安全重发");
     must((await page.textContent("#m3")).includes("作者还没有填"), "上传后提示填作者");
     must(await page.isVisible("#videos a"), "可以下载视频");
     await page.fill("#author", "作者甲");

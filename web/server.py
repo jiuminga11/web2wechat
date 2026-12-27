@@ -48,6 +48,7 @@ SITE = source.SITE
 _spec = importlib.util.spec_from_file_location("webpage", REPO / "scripts/sources/webpage.py")
 webpage = sys.modules["webpage"] = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(webpage)
+webpage.print = lambda *a, **k: None  # 它会打印正文片段和路径，不写进服务日志
 
 PAGE = (Path(__file__).with_name("page.html")).read_text("utf-8")
 SCRIPT = "'sha256-%s'" % base64.b64encode(hashlib.sha256(PAGE.split("<script>")[1].split("</script>")[0].encode()).digest()).decode()
@@ -286,9 +287,100 @@ def do_upload(raw, name):
         root = webpage.add(raw, name, ARTICLES)
     except webpage.Stop as e:
         raise Bad(str(e)) from None
-    with contextlib.suppress(Bad):  # 没有封面等，到文章页里处理
+    try:
         layout(root)
+    except Bad:  # 没有封面等，到文章页里处理
+        print("上传后排版没有完成", flush=True)
     return {"folder": root.name}
+
+
+# ---------- 分段上传 ----------
+# 整份上传在不稳的网络上容易断，断了要全部重来，所以网页改为一段一段传。分段只放在内存里，同时只收一篇。
+
+SEGMENT = 512 * 1024
+TAKEOVER = 20  # 秒。一篇停了这么久，就可以让位给新的一篇
+KEEP = 300  # 秒。没有动静就释放
+UPLOAD = {}  # 正在收的一篇
+ENDED = {}  # (登录, 编号) -> 处理结果和文件末尾一段：最后的回应丢了，重发时照样回答，不重做
+PARTS = threading.Lock()  # 保护上面两项
+
+
+def expire():
+    now = time.monotonic()
+    with PARTS:
+        if UPLOAD and not UPLOAD["work"] and now - UPLOAD["seen"] > KEEP:
+            print("分段上传过期，已释放", f"{len(UPLOAD['data'])}/{UPLOAD['size']}", flush=True)
+            UPLOAD.clear()
+        for k in [k for k, v in ENDED.items() if now - v["seen"] > KEEP]:
+            del ENDED[k]
+
+
+def expire_forever():
+    while True:
+        time.sleep(30)
+        expire()
+
+
+def touch(who):
+    """这一段正在传，不算停住。"""
+    with PARTS:
+        if UPLOAD.get("who") == who:
+            UPLOAD["seen"] = time.monotonic()
+
+
+def add_part(who, size, offset, data, name):
+    """收下一段，返回要回答的内容；全部收齐、该处理了就返回 None。重叠的部分必须和已收的一样。"""
+    def restart(why):
+        print("分段上传要从头来", why, flush=True)
+        return 409, {"error": "上传接不上了，请从头再传一次", "restart": True}
+
+    expire()
+    now, end = time.monotonic(), offset + len(data)
+    with PARTS:
+        if old := ENDED.get(who):
+            if (size, end) != (old["size"], size) or not old["tail"].endswith(data):
+                return restart("和已完成的不一样")
+            old["seen"] = now
+            return old["answer"]
+        mine = UPLOAD.get("who") == who
+        if not mine and offset:
+            return restart("没有前面的部分")
+        if UPLOAD and (UPLOAD["work"] or not mine and now - UPLOAD["seen"] < TAKEOVER):
+            return 409, {"error": "正在排版，请稍等" if mine else "上一个文件还没有传完，请稍等再试", "busy": True}
+        if not mine:
+            UPLOAD.clear()
+            UPLOAD.update(who=who, size=size, name=name, data=bytearray(), work=False)
+        got = len(UPLOAD["data"])
+        why = "总大小变了" if size != UPLOAD["size"] else "中间缺了一段" if offset > got else "重发的内容不一样" if UPLOAD["data"][offset:end] != data[:got - offset] else ""
+        if why:
+            UPLOAD.clear()
+            return restart(why)
+        UPLOAD["data"] += data[got - offset:]
+        UPLOAD["seen"] = now
+        if len(UPLOAD["data"]) < size:
+            return 200, {"next": len(UPLOAD["data"])}
+        UPLOAD["work"] = True
+
+
+def finish_parts(perform):
+    """处理收齐的一篇，记住结果。别的操作占用时保留内容，等重发最后一段。"""
+    def act():
+        raw = bytes(UPLOAD["data"])
+        UPLOAD["data"] = bytearray()
+        return do_upload(raw, UPLOAD["name"])
+
+    tail, start = bytes(UPLOAD["data"][-SEGMENT:]), time.monotonic()
+    code, out = perform(act)
+    with PARTS:
+        if out.get("busy"):
+            UPLOAD.update(work=False, seen=time.monotonic())
+        else:
+            ENDED[UPLOAD["who"]] = {"size": UPLOAD["size"], "tail": tail, "answer": (code, out), "seen": time.monotonic()}
+            UPLOAD.clear()
+            while len(ENDED) > 4:
+                del ENDED[next(iter(ENDED))]
+    print("分段上传收齐，处理结果", code, f"{time.monotonic() - start:.1f} 秒", flush=True)
+    return code, out
 
 
 def fetch_job(link, version, name):
@@ -457,7 +549,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             k, _, v = part.strip().partition("=")
             exp, _, mac = v.partition(".")
             if k == "w2w" and exp.isascii() and exp.isdigit() and len(exp) < 12 and int(exp) > time.time():
-                return hmac.compare_digest(mac.encode(), sign(int(exp)).encode())
+                return exp if hmac.compare_digest(mac.encode(), sign(int(exp)).encode()) else False
         return False
 
     def page(self, data):
@@ -501,29 +593,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
-    def api(self, size):
-        if not self.allowed():
-            return self.json(403, {"error": "登录已失效，请刷新页面重新登录"})
-        if self.headers.get("X-Requested-With") != "web2wechat" or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
-            return self.json(403, {"error": "请求来源不对"})
-        upload = self.path == "/api/upload"
-        if not size.isdigit() or int(size) > (webpage.LIMIT if upload else 2_000_000):
-            return self.json(413, {"error": f"文件太大，最多 {webpage.LIMIT // 1_000_000}MB" if upload else "内容太大，没有处理"})
-        q = self.rfile.read(int(size))
+    def answer(self, code, data):
         try:
-            if len(q) != int(size):
-                raise ValueError
-            if not upload:
-                q = json.loads(q)
-                if not isinstance(q, dict):
-                    raise ValueError
-        except ValueError:
-            return self.json(400, {"error": "没有传完整，请重试"})
+            self.json(code, data)
+        except ConnectionError:  # 对方已关闭页面，或隧道断开
+            print("回应没有送到", code, flush=True)
+
+    def receive(self, size, tick=lambda: None):
+        """读请求内容。没读全时记下原因和字节数，返回 None。"""
+        data, start, why = bytearray(), time.monotonic(), "对方提前结束"
+        try:
+            while len(data) < size and (piece := self.rfile.read1(min(size - len(data), 65536))):
+                data += piece
+                tick()
+        except TimeoutError:
+            why = "等待超时"
+        except ConnectionError:
+            why = "连接被重置"
+        if len(data) == size:
+            return bytes(data)
+        print("接收中断", why, f"{len(data)}/{size}", f"{time.monotonic() - start:.1f} 秒", flush=True)
+
+    def discard(self, size, budget=5):
+        """拒绝前边读边丢，不留在内存里；不读就关，连接会被重置，网页收不到原因。最多用 budget 秒。"""
+        end = time.monotonic() + budget
+        with contextlib.suppress(TimeoutError, ConnectionError):
+            while size > 0 and (left := end - time.monotonic()) > 0:
+                self.connection.settimeout(min(left, 2))
+                piece = self.rfile.read1(min(size, 8192))
+                if not piece:
+                    break
+                size -= len(piece)
+        self.connection.settimeout(self.timeout)
+
+    def perform(self, act):
+        """占住 BUSY 执行一个操作，返回状态码和回答。"""
         if not BUSY.acquire(blocking=False):
-            return self.json(409, {"error": "正在处理上一个操作，请稍等再试"})
+            return 409, {"error": "正在处理上一个操作，请稍等再试", "busy": True}
         out = {}
         try:
-            code, out = 200, do_upload(q, urllib.parse.unquote(self.headers.get("X-File-Name", ""))) if upload else API[self.path](q)
+            code, out = 200, act()
         except Bad as e:
             code, out = 400, {"error": str(e)}
         except Exception as e:
@@ -532,13 +641,61 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally:
             if "job" not in out:  # 后台任务结束时自己释放
                 BUSY.release()
-        with contextlib.suppress(ConnectionError):  # 对方已关闭页面
-            self.json(code, out)
+        return code, out
+
+    def api(self, size):
+        size = int(size) if re.fullmatch("[0-9]{1,9}", size) else -1
+        part, upload = self.path == "/api/upload-part", self.path == "/api/upload"
+        owner, refuse = self.allowed(), None
+        if not owner:
+            refuse = "登录已失效，请刷新页面重新登录"
+        elif self.headers.get("X-Requested-With") != "web2wechat" or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            refuse = "请求来源不对"
+        if refuse:
+            if part and 0 < size <= SEGMENT:
+                self.discard(size)
+            return self.answer(403, {"error": refuse})
+        if part:
+            return self.part(owner, size)
+        if not 0 <= size <= (webpage.LIMIT if upload else 2_000_000):
+            return self.answer(413, {"error": f"文件太大，最多 {webpage.LIMIT // 1_000_000}MB" if upload else "内容太大，没有处理"})
+        q = self.receive(size)
+        try:
+            if q is None:
+                raise ValueError
+            if not upload:
+                q = json.loads(q)
+                if not isinstance(q, dict):
+                    raise ValueError
+        except ValueError:
+            return self.answer(400, {"error": "没有传完整，请重试"})
+        self.answer(*self.perform(lambda: do_upload(q, self.file_name()) if upload else API[self.path](q)))
+
+    def file_name(self):
+        return urllib.parse.unquote(self.headers.get("X-File-Name", ""))
+
+    def part(self, owner, length):
+        """收一段。X-Upload-Id 只用来认出是哪一次上传，不是凭据，也不写进日志。"""
+        if length > SEGMENT:
+            return self.answer(413, {"error": "这一段太大，没有接收"})
+        key, *numbers = (self.headers.get(f"X-Upload-{k}", "") for k in ("Id", "Size", "Offset"))
+        who = owner, key
+        data = self.receive(length, lambda: touch(who)) if length > 0 else b""
+        if data is None:
+            return self.answer(408, {"error": "这一段没有传完整，请重试", "retry": True})
+        if not data or not re.fullmatch("[0-9a-f]{32}", key) or not all(re.fullmatch("[0-9]{1,12}", n) for n in numbers):
+            return self.answer(400, {"error": "上传请求不对，请刷新页面再试"})
+        total, offset = map(int, numbers)
+        if total > webpage.LIMIT:
+            return self.answer(413, {"error": f"文件太大，最多 {webpage.LIMIT // 1_000_000}MB"})
+        if offset + length > total:
+            return self.answer(400, {"error": "上传请求不对，请刷新页面再试"})
+        self.answer(*(add_part(who, total, offset, data, self.file_name()) or finish_parts(self.perform)))
 
     def do_POST(self):
         size = self.headers.get("Content-Length", "")
         self.close_connection = True
-        if self.path in API or self.path == "/api/upload":
+        if self.path in API or self.path in ("/api/upload", "/api/upload-part"):
             return self.api(size)
         if self.path != "/login" or not size.isdigit() or int(size) > 2000:
             return self.text(400, "请求不对")
@@ -569,6 +726,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def serve(port=PORT):
     AUTH.update(json.loads((CONF / "auth.json").read_text()))
+    threading.Thread(target=expire_forever, daemon=True).start()
     return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 

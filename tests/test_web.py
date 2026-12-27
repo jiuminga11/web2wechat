@@ -4,12 +4,16 @@
 给出后三项时，再用浏览器走一遍完整流程（须经 heavy-run 运行）。
 """
 import base64
+import contextlib
 import http.client
 import importlib.util
 import io
 import json
 import os
 import re
+import secrets
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -300,6 +304,181 @@ before = len(drafts)
 code, r = api("/api/send", {"folder": U, "print": info(U)["print"], "confirm": True})
 check("上传的网页存进草稿箱", r.get("ok") and len(drafts) == before + 1 and drafts[f"D{before + 1}"]["content_source_url"] == "" and "授权：待填写" not in (w.ARTICLES / "upload" / U / "导入记录.md").read_text("utf-8"), r)
 drafts.clear()
+
+# 上传中途断开：说清楚断在哪里，不留程序报错
+crashes = []
+web.handle_error = lambda *a: crashes.append(sys.exc_info()[0].__name__)
+
+
+def raw_post(path, body, claim, how, **headers):
+    """只发 body 而声称有 claim 字节。how：close 关闭，reset 重置，half 发完等回应，stall 停住不发。"""
+    s = socket.create_connection(("127.0.0.1", PORT), timeout=10)
+    head = {"Host": "x", "Cookie": COOKIE, "X-Requested-With": "web2wechat", "Content-Length": claim, **headers}
+    s.sendall((f"POST {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in head.items()) + "\r\n").encode() + body)
+    out = b""
+    if how == "half":
+        s.shutdown(socket.SHUT_WR)
+    if how == "reset":
+        time.sleep(0.1)  # 让服务先读到前面的部分
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    if how in ("half", "stall"):
+        while piece := s.recv(65536):
+            out += piece
+    s.close()
+    head, _, text = out.partition(b"\r\n\r\n")
+    return (int(head.split()[1]), json.loads(text)) if out else (0, {})
+
+
+def until(ok):
+    end = time.time() + 10
+    while not (found := ok()) and time.time() < end:
+        time.sleep(0.02)
+    return found
+
+
+def logged(since=0):
+    log.flush()
+    return (TMP / "server.log").read_text("utf-8")[since:]
+
+
+def interrupted(path, how, word, **headers):
+    """断一次，返回回应；日志里要有对应的原因和字节数，且没有程序报错。"""
+    since, w.Handler.timeout = len(logged()), 0.5 if how == "stall" else 20
+    out = raw_post(path, b"x" * 1000, 5000, how, **headers)
+    found = until(lambda: crashes or (word in logged(since) and "1000/5000" in logged(since)))
+    time.sleep(0.05)
+    w.Handler.timeout = 20
+    return out, bool(found) and not crashes
+
+
+for how, word in (("close", "对方提前结束"), ("half", "对方提前结束"), ("reset", "连接被重置"), ("stall", "等待超时")):
+    crashes.clear()
+    out, clean = interrupted("/api/upload", how, word)
+    check(f"整份上传中断（{how}）时日志说明原因，没有程序报错", clean and out[0] == (400 if how in ("half", "stall") else 0), (out, crashes, logged()[-300:]))
+crashes.clear()
+
+# 分段上传
+SEG = 512 * 1024
+adds, real_add, gate = [], w.webpage.add, threading.Event()
+gate.set()
+
+
+def slow_add(*a):
+    adds.append(1)
+    gate.wait(20)
+    return real_add(*a)
+
+
+w.webpage.add = slow_add
+
+
+def part(key, data, offset, size, name="秘密文件名.html", **headers):
+    r, text = ask("POST", "/api/upload-part", data, {"Cookie": COOKIE, "X-Requested-With": "web2wechat", "X-Upload-Id": key, "X-Upload-Size": str(size), "X-Upload-Offset": str(offset), "X-File-Name": urllib.parse.quote(name), **headers})
+    return r.status, json.loads(text)
+
+
+def big(text, size=1_300_000):
+    """超过两段的网页，后面用注释凑长度，各处内容不同。"""
+    raw = webpage(text=text)
+    fill = "".join(f"{i:07d} " for i in range((size - len(raw)) // 8)).encode()
+    return raw.replace(b"</body>", b"<!--" + fill + b"--></body>")
+
+
+def fresh():
+    keys.append(secrets.token_hex(16))
+    return keys[-1]
+
+
+keys, busy, restart = [], lambda r: r[0] == 409 and r[1].get("busy") is True and r[1]["error"], lambda r: r[0] == 409 and r[1].get("restart") is True and r[1]["error"]
+refused = lambda r, code: r[0] == code and r[1].get("error") and "folder" not in r[1] and "next" not in r[1]
+
+A, k = big("分段上传的第一篇"), fresh()
+n = len(A)
+check("没登录不能分段上传", refused(part(k, A[:SEG], 0, n, Cookie=""), 403) and not w.UPLOAD)
+check("别的网站不能代为分段上传", refused(part(k, A[:SEG], 0, n, **{"Sec-Fetch-Site": "cross-site"}), 403) and refused(part(k, A[:SEG], 0, n, **{"X-Requested-With": "x"}), 403) and not w.UPLOAD)
+check("整个文件超限被拒", refused(part(k, b"x", 0, w.webpage.LIMIT + 1), 413) and not w.UPLOAD)
+head = {"X-Upload-Id": k, "X-Upload-Size": n, "X-Upload-Offset": 0}
+check("一段超过 512 KiB 被拒", refused(raw_post("/api/upload-part", b"", SEG + 1, "half", **head), 413) and not w.UPLOAD)
+bad = [part("A" * 32, b"x", 0, 9), part(k[:-1], b"x", 0, 9), part(k, b"", 0, 9), part(k, b"x", 0, 0), part(k, b"xx", 8, 9), part(k, b"x", -1, 9), part(k, b"x", 0, "²"), part(k, b"x", "", 9)]
+check("编号、大小、起点不对都被拒", all(refused(r, 400) for r in bad) and not w.UPLOAD, bad)
+
+check("一段没传完时标明可以重试", raw_post("/api/upload-part", b"x", 9, "half", **head)[1].get("retry") is True and "retry" not in bad[0][1] and not w.UPLOAD)
+check("第一段", part(k, A[:SEG], 0, n) == (200, {"next": SEG}))
+check("同一段重发不会重复", part(k, A[:SEG], 0, n) == (200, {"next": SEG}) and part(k, A[:1000], 0, n) == (200, {"next": SEG}))
+out, clean = interrupted("/api/upload-part", "half", "对方提前结束", **{**head, "X-Upload-Offset": SEG})
+check("一段没传完时不算数", refused(out, 408) and clean and len(w.UPLOAD["data"]) == SEG, out)
+for how, word in (("close", "对方提前结束"), ("reset", "连接被重置"), ("stall", "等待超时")):
+    out, clean = interrupted("/api/upload-part", how, word, **{**head, "X-Upload-Offset": SEG})
+    check(f"分段中断（{how}）时不算数，日志说明原因", clean and len(w.UPLOAD["data"]) == SEG and (how != "stall" or refused(out, 408)), (out, crashes))
+other = fresh()
+check("一篇没传完时，另一篇要等", busy(part(other, A[:SEG], 0, n)))
+_, COOKIE2 = (time.sleep(1.1), login()[1])
+check("另一次登录接不上这份上传", COOKIE2 != COOKIE and restart(part(k, A[SEG:2 * SEG], SEG, n, Cookie=COOKIE2)) and busy(part(k, A[:SEG], 0, n, Cookie=COOKIE2)) and len(w.UPLOAD["data"]) == SEG)
+check("重发时可以改段长，重叠部分核对后接上", part(k, A[SEG - 5000:SEG + 70000], SEG - 5000, n) == (200, {"next": SEG + 70000}))
+at = SEG + 70000
+check("中间段", part(k, A[at:at + SEG], at, n) == (200, {"next": at + SEG}))
+at += SEG
+
+w.BUSY.acquire()
+check("别的操作没结束时，最后一段先等着", busy(part(k, A[at:], at, n)) and not adds)
+w.BUSY.release()
+gate.clear()
+raw_post("/api/upload-part", A[at:], n - at, "close", **{**head, "X-Upload-Offset": at})  # 不等回应就断开
+check("最后一段到齐就开始处理", until(lambda: adds))
+check("还在处理时重发会说正在处理", busy(part(k, A[at:], at, n)) and busy(part(other, A[:SEG], 0, n)))
+gate.set()
+until(lambda: not w.UPLOAD)
+code, r = part(k, A[at:], at, n)
+P = r.get("folder")
+check("最后一段的回应丢了，重发能拿到结果", code == 200 and list(r) == ["folder"] and P and len(adds) == 1 and not crashes, (code, r, adds, crashes))
+check("拼好的文件和原文件一字不差", (w.ARTICLES / "upload" / str(P) / "source/page.html").read_bytes() == A)
+check("完成后用别的长度重发也一样", part(k, A[-10:], n - 10, n) == (200, {"folder": P}) and len(adds) == 1)
+check("完成后换了内容不会报成功", restart(part(k, b"y" * 10, n - 10, n)) and restart(part(k, A[:SEG], 0, n)) and restart(part(k, A[-10:], n - 10, n, Cookie=COOKIE2)))
+check("旧接口传同一个文件打开同一篇", upload(A) == (200, {"folder": P}) and len(adds) == 1)
+
+B, k = big("分段上传的第二篇"), fresh()
+check("没有开头不能从中间接", restart(part(k, B[SEG:2 * SEG], SEG, n)) and not w.UPLOAD)
+part(k, B[:SEG], 0, len(B))
+check("跳过一段要从头来，已收的丢掉", restart(part(k, B[2 * SEG:], 2 * SEG, len(B))) and not w.UPLOAD)
+part(k, B[:SEG], 0, len(B))
+check("重发的内容不一样要从头来", restart(part(k, b"z" + B[1:SEG], 0, len(B))) and not w.UPLOAD)
+part(k, B[:SEG], 0, len(B))
+check("中途改了总大小要从头来", restart(part(k, B[SEG:2 * SEG], SEG, len(B) + 1)) and not w.UPLOAD)
+part(k, B[:SEG], 0, len(B))
+w.UPLOAD["seen"] -= w.TAKEOVER + 1
+check("上一篇停住后，新的一篇可以开始，旧的不会混进来", part(fresh(), A[:SEG], 0, n) == (200, {"next": SEG}) and restart(part(k, B[SEG:2 * SEG], SEG, len(B))) and bytes(w.UPLOAD["data"]) == A[:SEG])
+w.UPLOAD["seen"] -= w.KEEP + 1
+for v in w.ENDED.values():
+    v["seen"] -= w.KEEP + 1
+w.expire()
+check("过期后释放内存", not w.UPLOAD and not w.ENDED)
+
+k, junk = fresh(), b"%PDF-1.7 junk"
+first = part(k, junk, 0, len(junk))
+count = len(adds)
+check("不是网页时说明原因，重发也不会变成功", refused(first, 400) and part(k, junk, 0, len(junk)) == first and len(adds) == count and not w.UPLOAD, first)
+w.webpage.add = lambda *a: 1 / 0
+k = fresh()
+first = part(k, B[:1000], 0, 1000)
+check("程序出错时不报成功，也不会重做", refused(first, 500) and part(k, B[:1000], 0, 1000) == first and not w.BUSY.locked(), first)
+w.webpage.add = real_add
+k, at = fresh(), 0
+while at < len(B):
+    code, r = part(k, B[at:at + SEG], at, len(B))
+    at = r.get("next", len(B))
+check("出错之后还能正常上传", code == 200 and r.get("folder") not in (None, P), r)
+C, D = webpage(text="一段就能传完的小网页"), webpage(text="旧接口上传的小网页")
+with contextlib.redirect_stdout(io.StringIO()) as spoken:
+    code, r = part(fresh(), C, 0, len(C))
+    old = upload(D)
+check("小文件一段传完", code == 200 and r.get("folder") and old[0] == 200, (r, old))
+check("转换时的提示、正文和路径不写进服务输出", not spoken.getvalue(), spoken.getvalue())
+for _ in range(6):
+    part(fresh(), junk, 0, len(junk))
+check("记住的结果有上限", len(w.ENDED) <= 4)
+text = logged()
+check("日志没有上传编号、文件名、登录信息和正文", not any(x in text for x in (*keys, "秘密文件名", urllib.parse.quote("秘密文件名"), COOKIE.partition("=")[2], "分段上传的", str(TMP))) and "Traceback" not in text)
+check("上传测试全程没有程序报错", not crashes, crashes)
 
 # 移出列表
 def shown():
