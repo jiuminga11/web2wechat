@@ -26,9 +26,9 @@ class Rendered(HTMLParser):
     def handle_starttag(self, tag, attrs):
         style = dict(attrs).get("style") or ""
         up = self.stack[-1] if self.stack else (None, False, False, False)
-        skip = up[3] or style in (build.SUP, build.NOTEHEAD, build.NOTEURL, build.REFS)
+        skip = up[3] or style in (build.NOTEHEAD, build.NOTEURL, build.REFS) or style.startswith(build.SUP)
         if tag not in ("img", "br"):
-            self.stack.append((tag, up[1] or tag == "strong" or "font-weight:bold" in style, up[2] or style == build.MARK, skip))
+            self.stack.append((tag, up[1] or tag == "strong" or "font-weight:bold" in style, up[2] or style.startswith(build.MARK), skip))
 
     def handle_endtag(self, tag):
         if self.stack and self.stack[-1][0] == tag:
@@ -115,7 +115,7 @@ def check(data, removed, moved, rendered, title):
     plain = ink.most_common(1)[0][0]
     if lost := [u for u, colors in urls.items() if colors != {plain} and html.unescape(u) not in got.urls]:
         warnings.append("有链接没有保留：" + " ".join(lost))
-    cited = {n for m in re.finditer(rf'<sup style="{re.escape(build.MARK)}">([^<]*)</sup>', rendered.partition(f'<section style="{build.NOTES}">')[0]) for n in re.split(r"[,，]", m[1])}
+    cited = {n for m in re.finditer(rf'<sup style="{re.escape(build.MARK)}[^"]*">([^<]*)</sup>', rendered.partition(f'<section style="{build.NOTES}">')[0]) for n in re.split(r"[,，]", m[1])}
     listed = re.findall(rf'<p style="{re.escape(build.NOTE)}">(\S+) ', rendered)
     if tail and (cited != set(listed) or len(listed) != len(set(listed))):
         warnings.append(f"注释编号对不上：正文里有 {'、'.join(sorted(cited)) or '无'}，文末有 {'、'.join(listed) or '无'}")

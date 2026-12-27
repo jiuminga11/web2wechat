@@ -178,6 +178,16 @@ def links(rendered):
     return f'{rendered}\n<section style="{REFS}"><p style="{REF}">文中链接</p>{items}</section>'
 
 
+def spacing(rendered):
+    """编号后面紧跟文字时留一点空：句末约两个半角空格，句中一个。用样式留空，不加字符。"""
+    def gap(m):
+        before = re.sub(r"<[^>]*>", "", rendered[max(0, m.start() - 300) : m.start()])
+        return f'<sup style="{m[1]}margin-right:{8 if re.search(r"[。！？!?…][”’」』）)]*$", before) else 4}px;">'
+
+    follow = r"(?=[^<]*</sup>(?:</?(?:strong|em|span)\b[^>]*>)*[\w(（“‘《「『【])"
+    return re.sub(rf'<sup style="({re.escape(SUP)}|{re.escape(MARK)})">{follow}', gap, rendered)
+
+
 def endnotes(notes):
     """文末的注释。里面的链接直接写出网址，不和“文中链接”混着编号。"""
     if not notes:
@@ -235,7 +245,7 @@ def render(body):
     rendered = "\n".join(out)
     if m := re.search(r"!\[.*?\]\(.*?\)", rendered):
         raise SystemExit(f"图片要单独成段: {m[0][:60]}")
-    main, sep, refs = links(rendered).partition(f'\n<section style="{REFS}">')
+    main, sep, refs = spacing(links(rendered)).partition(f'\n<section style="{REFS}">')
     return f'<section style="{ROOT}">' + main + endnotes(notes) + sep + refs + "</section>"
 
 

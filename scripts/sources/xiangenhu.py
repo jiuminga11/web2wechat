@@ -353,7 +353,7 @@ def rendered_blocks(rendered):
         if style == build.ITEM:
             mark, inner = re.fullmatch(r"<span [^>]*>(.*?)</span>(.*)", inner, re.S).groups()
             kind = f"li {mark}"
-        sup = rf'<sup style="{re.escape(build.SUP)}">\[(\d+)\]</sup>'
+        sup = rf'<sup style="{re.escape(build.SUP)}[^"]*">\[(\d+)\]</sup>'
         cited = [urls.get(int(n), "缺少网址") for n in re.findall(sup, inner)]
         inner = re.sub(sup, "", inner)
         text = strip_tags(inner)

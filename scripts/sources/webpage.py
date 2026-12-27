@@ -652,7 +652,7 @@ def compare(raw, removed, rendered):
     gone = {i for _, _, ns in removed for i in ns}
     a = norm("".join(s for i, s in enumerate(t.out) if i not in gone))
     body = rendered.partition(f'<section style="{build.REFS}">')[0]
-    body = re.sub(rf'<sup style="{re.escape(build.SUP)}">\[\d+\]</sup>', "", body)
+    body = re.sub(rf'<sup style="{re.escape(build.SUP)}[^"]*">\[\d+\]</sup>', "", body)
     body = re.sub(rf'(<p style="{re.escape(build.ITEM)}"><span [^>]*>)[^<]*(</span>)', r"\1\2", body)  # 列表符号不是原文
     b = norm(html.unescape(re.sub(r"<[^>]+>", "", body)))
     if a == b:

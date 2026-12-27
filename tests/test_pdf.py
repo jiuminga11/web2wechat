@@ -47,9 +47,13 @@ check("看不出来的链接写进说明", got and any("e.com/hidden" in n for n
 
 html = x.build.render(got.body)
 check("红框排成红色", html.count(x.build.REDBOX) == 1 and html.count(x.build.QUOTE) == 1)
-check("注释编号是上标，注释在文末，网址写在后面", html.count(f'<sup style="{x.build.MARK}">') == 3 and html.index("第一条注释") > html.index("网页</span>") and "https://e.com/note" in html and html.count(">[1]</sup>") == 1, html[-900:])
+check("注释编号是上标，注释在文末，网址写在后面", html.count(f'<sup style="{x.build.MARK}') == 3 and html.index("第一条注释") > html.index("网页</span>") and "https://e.com/note" in html and html.count(">[1]</sup>") == 1, html[-900:])
 moved = got.moved
 verify = lambda r=got.removed, h=html, m=moved: x.pdf_check.check(data, r, m, h, title)[1:]
+for name, md, want in (("句末编号后有文字时空两格", "完。^1^下一句", 8), ("加粗后面也一样", "**完。^1^**下一句", 8), ("句中编号空一格", "某人^1^认为", 4), ("链接编号也留空", "见[甲](https://e.com/)发现", 4),
+                       ("后面是标点不空", "某人^1^，他", 0), ("段尾不空", "完。^1^", 0), ("本来有空格的不再加", "完。^1^ 下一句", 0)):
+    out = x.build.render(md)
+    check(name, re.findall(r"margin-right:(\d)px", out) == ([str(want)] if want else []), out)
 same = lambda **k: verify(**k)[0]
 check("比对：一致时通过，也没有提醒", verify() == ([], []), verify())
 for name, a, b in (("少一个字", "最后一段", "最后段"), ("改一个字", "编号一", "编号二"), ("丢一段", "引用一句话。", ""), ("丢一条注释", "第二条注释很长，换行才写完。", ""), ("注释编号错", ">2</sup>", ">3</sup>"), ("丢表格里的字", "b 和 c", "b 和")):
